@@ -39,6 +39,9 @@ jobs:
       - name: Check that other computers only reach the phone page
         run: build-py/venv/bin/python backend/tests/check_lan_access.py
 
+      - name: Check that a phone connected through macOS is not searched for
+        run: build-py/venv/bin/python backend/tests/check_wifi_skip.py
+
       - name: Install from the DMG and start it
         run: backend/tests/check_mac_app.sh frontend/release/*.dmg
 

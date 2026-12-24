@@ -91,6 +91,7 @@ async def wifi_tunnel_connect(req: WifiTunnelConnectRequest):
 
 import asyncio
 import logging
+import sys as _sys
 
 from core.wifi_tunnel import TunnelRunner
 
@@ -1578,6 +1579,66 @@ async def wifi_tunnel_stop(req: WifiTunnelStopRequest | None = None):
     return {"status": "stopped", "udids": udids_to_stop}
 
 
+def _sockaddr_ip(raw: bytes) -> str | None:
+    """The address in a macOS ``struct sockaddr`` (length, family, port, ...)."""
+    import ipaddress
+    if len(raw) >= 8 and raw[1] == 2:  # AF_INET
+        return str(ipaddress.IPv4Address(raw[4:8]))
+    if len(raw) >= 24 and raw[1] == 30:  # AF_INET6
+        address = ipaddress.IPv6Address(raw[8:24])
+        return str(address.ipv4_mapped or address)
+    return None
+
+
+async def _macos_wifi_phones() -> dict[str, str]:
+    """IP -> UDID of the phones macOS itself reaches over WiFi.
+
+    usbmuxd lists them with their address, which pymobiledevice3's
+    list_devices() leaves out. Empty when it cannot be asked.
+    """
+    from pymobiledevice3 import usbmux
+
+    async def _ask() -> dict:
+        mux = await usbmux.create_mux()
+        try:
+            await mux._send({"MessageType": "ListDevices"})
+            return await mux._receive(mux._tag - 1)
+        finally:
+            await mux.close()
+
+    try:
+        reply = await asyncio.wait_for(_ask(), timeout=2)
+        phones: dict[str, str] = {}
+        for item in reply.get("DeviceList", []):
+            props = item.get("Properties", {})
+            ip = _sockaddr_ip(props.get("NetworkAddress") or b"")
+            if ip and props.get("ConnectionType") == "Network":
+                phones[ip] = props["SerialNumber"]
+        return phones
+    except Exception:
+        _tunnel_logger.debug("Could not ask usbmuxd for WiFi phones", exc_info=True)
+        return {}
+
+
+async def _connected_phone_at(req: WifiTunnelStartRequest) -> str | None:
+    """The UDID of the connected phone an automatic attempt is about to try.
+
+    macOS often has the phone on WiFi already and LocWarp is connected through
+    that. Finding out by opening a tunnel took close to a minute: a scan of
+    16384 ports on the phone, then a timeout for each open one.
+    """
+    connections = _dm()._connections
+    if req.udid in connections:
+        return req.udid
+    phones = await _macos_wifi_phones()
+    udid = phones.get(req.ip)
+    if udid in connections:
+        return udid
+    if phones:
+        _tunnel_logger.info("%s is none of the phones macOS has on WiFi: %s", req.ip, ", ".join(phones))
+    return None
+
+
 @router.post("/wifi/tunnel/start-and-connect")
 async def wifi_tunnel_start_and_connect(req: WifiTunnelStartRequest):
     """Start a WiFi tunnel and immediately connect the device through it.
@@ -1587,6 +1648,12 @@ async def wifi_tunnel_start_and_connect(req: WifiTunnelStartRequest):
     primary entrypoint the frontend uses; /start and /wifi/tunnel exist as
     separate primitives but are not chained from the UI today."""
     from main import app_state
+
+    if req.skip_connected and _sys.platform == "darwin":
+        connected = await _connected_phone_at(req)
+        if connected is not None:
+            _tunnel_logger.info("WiFi tunnel to %s skipped: that phone is already connected", req.ip)
+            return {"status": "already_connected", "udid": connected}
 
     # Cap check before we even spawn a runner. Counts tunnels, not
     # dm._connections — a tunnel that's mid-handshake but not yet
@@ -1918,7 +1985,6 @@ async def device_info(udid: str):
 # ── Paired devices (連線過的裝置) ─────────────────────────
 
 import re as _re
-import sys as _sys
 from pathlib import Path as _Path
 
 # UDIDs: 8-16 hex (A12+) or 40 hex (older). SystemConfiguration.plist and
