@@ -1,5 +1,6 @@
 import { MAX_DEVICES } from '../deviceSlots'
 import { IS_MAC } from '../utils/platform'
+import { inLane } from './requestLanes'
 
 const API = 'http://127.0.0.1:8777'
 
@@ -118,7 +119,12 @@ function formatError(detail: unknown, fallback: string): string {
   return maybeAttachDevModeHint(fallback)
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const send = () => sendRequest<T>(method, path, body)
+  return IS_MAC ? inLane(method, path, body, send) : send()
+}
+
+async function sendRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
   const opts: RequestInit = {
     method,
     headers: { 'Content-Type': 'application/json' },
