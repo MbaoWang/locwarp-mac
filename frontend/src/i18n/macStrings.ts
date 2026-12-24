@@ -23,6 +23,10 @@ export const MAC_STRINGS: Partial<Record<StringKey, Record<Lang, string>>> = {
     zh: '本 WiFi Tunnel(USB 拔除)模式透過 pymobiledevice3 的 RemotePairing 協議與 iOS 裝置建立 TLS-PSK 加密通道,再於其上封裝 TCP tunnel 以存取 RemoteXPC / RSD 服務。需 Python 3.13+ 的原生 TLS-PSK 支援,且必須先經 USB 配對、取得 remote pair record 方可使用。\n\n由於各家網路卡驅動、VPN 客戶端、第三方防火牆、路由器 mDNS/Bonjour 支援與作業系統修補等級差異,此模式並非在所有電腦上皆能穩定建立 Tunnel,部分環境可能出現以下情況:\n\n• RemotePairing 握手失敗或 RSD 連線逾時\n• 裝置 IP/Port 無法被自動探索\n• macOS 沒有允許 LocWarp 使用「區域網路」\n• iPhone 螢幕鎖定或 WiFi 瞬斷時 tunnel 斷線須重連\n\n若您的環境無法成功建立 Tunnel,建議改用 USB 連線;USB 模式透過 usbmuxd 相容性最佳且不需此側欄。',
     en: 'WiFi Tunnel (USB-free) mode uses pymobiledevice3\'s RemotePairing protocol to open a TLS-PSK encrypted channel with the iOS device, then layers a TCP tunnel on top for access to RemoteXPC / RSD services. Python 3.13+ is required (for native TLS-PSK) and the device must have been paired over USB first so that a remote pair record exists.\n\nBecause NIC drivers, VPN clients, third-party firewalls, router mDNS/Bonjour behavior and OS patch levels vary widely, this mode does not work reliably on every computer. In some environments you may see:\n\n• RemotePairing handshake failure or RSD connection timeout\n• Device IP/port cannot be auto-discovered\n• macOS has not allowed LocWarp to use the local network\n• Tunnel drops and needs reconnection when the iPhone screen locks or Wi-Fi briefly fluctuates\n\nIf the tunnel cannot be established in your environment, please use a USB connection instead, USB mode goes through usbmuxd, has the best compatibility, and does not require this panel.',
   },
+  'map.device_disconnected': {
+    zh: 'iPhone 已斷線。解鎖 iPhone 或插上 USB, 就會自動重新連線',
+    en: 'The iPhone is disconnected. Unlock it or plug in USB and it reconnects by itself',
+  },
   'wifi.repair_confirm_body': {
     zh: '此動作會用 USB 重建 RemotePairing 記錄。過程中 iPhone 可能會跳「信任這台電腦」,請解鎖並按信任。\n\n確定要繼續嗎?',
     en: 'This rebuilds the RemotePairing record via USB. Your iPhone may show "Trust This Computer", unlock it and tap Trust.\n\nContinue?',

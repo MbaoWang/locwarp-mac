@@ -54,6 +54,7 @@ from api.lan_guard import LanGuard
 from config import API_HOST, API_PORT, SETTINGS_FILE, DEFAULT_LOCATION
 from core.device_manager import DeviceManager
 from services.cooldown import CooldownTimer
+from services.location_service import DeviceLostError
 from services.bookmarks import BookmarkManager
 from services.route_store import RouteManager
 from services.coord_format import CoordinateFormatter
@@ -96,6 +97,9 @@ class AppState:
         # idle Network tunnels so iOS doesn't drop the RSD socket when the
         # phone screen turns off. Default ON; user can toggle in the panel.
         self._wifi_keepalive_enabled: bool = True
+        # Phones the user disconnected while they were on WiFi; core/macos_wifi.py
+        # leaves those alone until they are connected by hand.
+        self.wifi_left_by_user: set[str] = set()
         # Mushroom map overlay (pipimushroom.com): the Cookie header from the
         # user's own logged-in browser. Never returned to the frontend.
         self._pipi_cookie: str = ""
@@ -686,6 +690,13 @@ async def _wifi_tunnel_keepalive():
                     continue
                 try:
                     await eng.location_service.set(pos.lat, pos.lng)
+                except DeviceLostError as e:
+                    logger.info("WiFi keepalive: %s does not answer any more", udid)
+                    if sys.platform == "darwin" and conn.tunnel_proxy is not None:
+                        # Connected through macOS: core/macos_wifi.py connects
+                        # it again once this one is out of the way.
+                        from api.location import _handle_device_lost
+                        await _handle_device_lost(e, udid)
                 except Exception:
                     logger.debug(
                         "WiFi keepalive re-push failed for %s", udid, exc_info=True,
@@ -800,6 +811,10 @@ async def lifespan(application: FastAPI):
     keepalive_task = asyncio.create_task(_wifi_tunnel_keepalive())
     pipi_keepalive_task = asyncio.create_task(_pipi_login_keepalive())
     firewall_task = asyncio.create_task(_ensure_firewall_for_mdns())
+    macos_wifi_task = None
+    if sys.platform == "darwin":
+        from core.macos_wifi import WifiWatch
+        macos_wifi_task = asyncio.create_task(WifiWatch(app_state).run())
 
     yield
 
@@ -808,6 +823,8 @@ async def lifespan(application: FastAPI):
     keepalive_task.cancel()
     pipi_keepalive_task.cancel()
     firewall_task.cancel()
+    if macos_wifi_task is not None:
+        macos_wifi_task.cancel()
     for _t in (watchdog_task, keepalive_task):
         try:
             await _t

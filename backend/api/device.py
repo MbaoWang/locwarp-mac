@@ -1522,6 +1522,8 @@ async def wifi_tunnel_stop(req: WifiTunnelStopRequest | None = None):
         # which were only ever placeholders.
         was_network_udids = [u for u in udids_to_stop if not u.startswith("pending:")]
 
+        from main import app_state
+        app_state.wifi_left_by_user.update(udids_to_stop)
         for udid in udids_to_stop:
             await _cleanup_wifi_connection_for(udid, caller="wifi_tunnel_stop_endpoint")
             await _tear_down_tunnel(udid, caller="wifi_tunnel_stop_endpoint")
@@ -1893,6 +1895,7 @@ async def connect_device(udid: str):
             status_code=409,
             detail={"code": "max_devices_reached", "message": f"已連接最多 {MAX_DEVICES} 台裝置"},
         )
+    app_state.wifi_left_by_user.discard(udid)
     try:
         await dm.connect(udid)
         await app_state.create_engine_for_device(udid)
@@ -1944,6 +1947,7 @@ async def disconnect_device(udid: str):
     is_network = conn is not None and getattr(conn, "connection_type", "") == "Network"
     has_tunnel = udid in _tunnels
     if is_network or has_tunnel:
+        app_state.wifi_left_by_user.add(udid)
         async with _tunnels_lock:
             cleaned = await _cleanup_wifi_connection_for(udid, caller="user_disconnect")
             await _tear_down_tunnel(udid, caller="user_disconnect")

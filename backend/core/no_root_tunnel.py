@@ -184,6 +184,12 @@ async def open_tunnel(service):
             await tun.close()
 
 
+def is_tunnel_open(address: str) -> bool:
+    """Whether the tunnel to this device address still has its transport."""
+    plane = _planes.get(address)
+    return plane is not None and not plane._closing
+
+
 def make_rsd(address: str, port: int) -> RemoteServiceDiscoveryService:
     """An unconnected RSD client for a tunnel opened with :func:`open_tunnel`."""
     plane = _planes.get(address)

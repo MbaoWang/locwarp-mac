@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional
@@ -148,6 +149,7 @@ class DeviceManager:
     def __init__(self) -> None:
         self._connections: Dict[str, _ActiveConnection] = {}
         self._lock = asyncio.Lock()
+        self._connecting: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------
     # Discovery
@@ -254,6 +256,12 @@ class DeviceManager:
     # ------------------------------------------------------------------
 
     async def connect(self, udid: str) -> None:
+        """Connect to a device; see :meth:`_connect`. A second call for the same
+        device waits for the first instead of opening another connection."""
+        async with self._connecting.setdefault(udid, asyncio.Lock()):
+            await self._connect(udid)
+
+    async def _connect(self, udid: str) -> None:
         """
         Establish a connection appropriate for the device's iOS version.
 
@@ -987,7 +995,10 @@ class DeviceManager:
             conn = self._connections.get(udid)
         conn_type = conn.connection_type if conn else None
 
-        if conn_type == "Network":
+        # A phone macOS has on WiFi has no tunnel runner; like one on USB it
+        # is disconnected and connected again below.
+        through_macos = sys.platform == "darwin" and conn is not None and conn.tunnel_proxy is not None
+        if conn_type == "Network" and not through_macos:
             try:
                 from api.device import _tunnels, _attempt_tunnel_restart
             except ImportError:
