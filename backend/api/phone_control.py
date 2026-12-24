@@ -20,12 +20,18 @@ entry is now the only pairing path.
 
 from __future__ import annotations
 
+import functools
 import logging
+import os
+import re
 import secrets
 import socket
+import subprocess
+import sys
 import time
 from pathlib import Path
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request, Header
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
@@ -240,11 +246,30 @@ _VIRTUAL_NIC_PATTERNS = (
 )
 
 
+@functools.lru_cache(maxsize=1)
+def _mac_hardware_ports() -> dict[str, str]:
+    """macOS interface name -> what it is ("en0" -> "Wi-Fi"). Which en* is
+    the WiFi differs per Mac. Empty when it cannot be read."""
+    try:
+        out = subprocess.run(
+            ["networksetup", "-listallhardwareports"],
+            capture_output=True, text=True, timeout=4.0,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return {dev: port for port, dev in
+            re.findall(r"Hardware Port: (.+)\nDevice: (\S+)", out)}
+
+
 def _classify_iface(name: str, ip: str) -> str:
     """Return a short label: 'wifi', 'ethernet', 'virtual', or 'other'.
     Used by the desktop UI to colour-code the NIC dropdown so users
     know which IP their phone can actually reach."""
     n = (name or "").lower()
+    if sys.platform == "darwin":
+        if n.startswith(("utun", "ipsec", "ppp", "vmnet")):
+            return "virtual"
+        n = _mac_hardware_ports().get(name, n).lower()
     if any(p in n for p in _VIRTUAL_NIC_PATTERNS):
         return "virtual"
     # APIPA / link-local — host couldn't get DHCP, phone won't be on it.
@@ -1073,26 +1098,51 @@ def _windows_location() -> dict:
     return {"ok": False, "code": "NODATA", "message": out[:200]}
 
 
+async def _macos_location() -> dict:
+    """Ask the LocWarp app for macOS Location Services, which only answers
+    the app itself. Same result shape as _windows_location(). The address
+    comes from frontend/electron/main.js; without it (development) this is
+    UNSUPPORTED."""
+    url, auth = os.environ.get("LOCWARP_LOCATE_URL"), os.environ.get("LOCWARP_LOCATE_AUTH")
+    if not url or not auth:
+        return {"ok": False, "code": "UNSUPPORTED"}
+    try:
+        # trust_env off: a system proxy must not see a loopback request.
+        async with httpx.AsyncClient(trust_env=False, timeout=45.0) as client:
+            r = await client.post(url, headers={"Authorization": auth})
+            r.raise_for_status()
+            result = r.json()
+        if result.get("ok"):
+            return {"ok": True, "lat": float(result["lat"]), "lng": float(result["lng"]),
+                    "accuracy": float(result["accuracy"])}
+        return {"ok": False, "code": str(result.get("code"))}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
+        logger.warning("locate-pc: asking the app failed: %r", e)
+        return {"ok": False, "code": "ERROR"}
+
+
 @router.get("/api/phone/locate_pc")
 async def phone_locate_pc(
     request: Request,
     x_locwarp_token: str | None = Header(default=None, alias="X-LocWarp-Token"),
     t: str | None = None,
 ):
-    """Where the PC really is: Windows Location (Wi-Fi positioning) first,
-    then IP geolocation, the same order as the desktop's 定位電腦. Only
+    """Where the PC really is: Windows Location or macOS Location Services
+    (Wi-Fi positioning) first, then IP geolocation, the same order as the desktop's 定位電腦. Only
     reports the position; moving there is a separate teleport."""
     _check_token(_resolve_token(request, x_locwarp_token, t))
     import asyncio
-    win = await asyncio.to_thread(_windows_location)
-    if win["ok"]:
-        return {"lat": win["lat"], "lng": win["lng"], "accuracy": win["accuracy"], "via": "windows"}
-    if win["code"] == "DENIED":
-        raise HTTPException(status_code=409, detail={
-            "code": "location_denied",
-            "message": "電腦的 Windows 定位服務被關閉,請到電腦的 設定 > 隱私權與安全性 > 位置 開啟",
-        })
-    logger.info("phone locate-pc: Windows Location gave %s, trying IP", win["code"])
+    if sys.platform == "win32":
+        native, via = await asyncio.to_thread(_windows_location), "windows"
+        denied = "電腦的 Windows 定位服務被關閉,請到電腦的 設定 > 隱私權與安全性 > 位置 開啟"
+    else:
+        native, via = await _macos_location(), "macos"
+        denied = "Mac 沒有允許 LocWarp 使用定位服務,請到 Mac 的 系統設定 > 隱私權與安全性 > 定位服務 開啟"
+    if native["ok"]:
+        return {"lat": native["lat"], "lng": native["lng"], "accuracy": native["accuracy"], "via": via}
+    if native["code"] == "DENIED":
+        raise HTTPException(status_code=409, detail={"code": "location_denied", "message": denied})
+    logger.info("phone locate-pc: %s location gave %s, trying IP", via, native["code"])
     from api.geocode import real_location
     try:
         ip = await real_location()

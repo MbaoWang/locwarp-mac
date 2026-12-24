@@ -24,6 +24,7 @@ import PauseControl from './components/PauseControl'
 import StatusBar from './components/StatusBar'
 import { DeviceChipRow } from './components/DeviceChipRow'
 import { MAX_DEVICES, DEVICE_LETTERS } from './deviceSlots'
+import { IS_MAC } from './utils/platform'
 import type { FanoutOutcome } from './hooks/useSimulation'
 
 // Summarise a group fan-out result into a single toast string.
@@ -397,7 +398,9 @@ const App: React.FC = () => {
   // Auto-scan devices when WebSocket (re)connects (e.g. after backend restart)
   useEffect(() => {
     if (ws.connected) {
-      device.scan()
+      // On a Mac the backend decides which phone to connect at the start: a
+      // single one in the list may be the tablet while the phone is asleep.
+      device.scan(!IS_MAC)
     }
   }, [ws.connected])
 

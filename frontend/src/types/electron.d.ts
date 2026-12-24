@@ -3,7 +3,7 @@ export interface LocatePcResult {
   lat?: number
   lng?: number
   accuracy?: number
-  via?: 'windows' | 'ipwho.is' | 'ipapi.co' | 'freeipapi.com'
+  via?: 'windows' | 'macos' | 'ipwho.is' | 'ipapi.co' | 'freeipapi.com'
   code?: 'DENIED' | 'TIMEOUT' | 'UNKNOWN' | 'ERROR' | 'SPAWN_FAILED' | 'NODATA' | 'ALL_FAILED'
   message?: string
 }
@@ -25,7 +25,8 @@ declare global {
   interface Window {
     electronAPI?: {
       locatePc(): Promise<LocatePcResult>
-      getRenderMode(): Promise<RenderModeInfo>
+      /** null where the switch does not apply (macOS) */
+      getRenderMode(): Promise<RenderModeInfo | null>
       setRenderMode(mode: RenderMode): Promise<{ ok: boolean }>
       relaunchApp(): Promise<void>
       openPipiExtensionFolder?(): Promise<{ ok: boolean; path: string }>

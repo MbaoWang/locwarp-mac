@@ -91,6 +91,7 @@ async def wifi_tunnel_connect(req: WifiTunnelConnectRequest):
 
 import asyncio
 import logging
+import sys as _sys
 
 from core.wifi_tunnel import TunnelRunner
 
@@ -144,7 +145,7 @@ async def wifi_repair():
         CoreDeviceTunnelProxy,
         create_core_device_tunnel_service_using_rsd,
     )
-    from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
+    from core.no_root_tunnel import make_rsd, open_tunnel
 
     try:
         raw_devices = await mux_list_devices()
@@ -217,11 +218,11 @@ async def wifi_repair():
         try:
             # 1. Open a CoreDeviceTunnelProxy tunnel over USB.
             proxy = await CoreDeviceTunnelProxy.create(lockdown)
-            tunnel_ctx = proxy.start_tcp_tunnel()
+            tunnel_ctx = open_tunnel(proxy)
             tunnel_result = await tunnel_ctx.__aenter__()
 
             # 2. Construct an RSD on the tunnel.
-            rsd = RemoteServiceDiscoveryService((tunnel_result.address, tunnel_result.port))
+            rsd = make_rsd(tunnel_result.address, tunnel_result.port)
             await rsd.connect()
 
             # 3. This is the step that actually triggers the Trust dialog
@@ -273,7 +274,7 @@ async def wifi_repair():
                     pass
             try:
                 if proxy is not None:
-                    proxy.close()
+                    await proxy.close()
             except Exception:
                 pass
 
@@ -805,6 +806,18 @@ async def _tear_down_tunnel(udid: str, *, caller: str) -> None:
             await runner.stop()
         except Exception:
             _tunnel_logger.exception("[%s] runner.stop failed for %s", caller, udid)
+
+
+async def stop_all_tunnels() -> None:
+    """Stop every WiFi tunnel and its watchdog. For the backend's shutdown."""
+    async with _tunnels_lock:
+        watchdogs, runners = [*_tunnel_watchdogs.values()], [*_tunnels.values()]
+        _tunnel_watchdogs.clear()
+        _tunnels.clear()
+    # First, or they would restart what is being stopped.
+    for watchdog in watchdogs:
+        watchdog.cancel()
+    await asyncio.gather(*watchdogs, *(r.stop() for r in runners), return_exceptions=True)
 
 
 # Restart backoff sequence (seconds). Three attempts cover most WiFi blips
@@ -1509,6 +1522,8 @@ async def wifi_tunnel_stop(req: WifiTunnelStopRequest | None = None):
         # which were only ever placeholders.
         was_network_udids = [u for u in udids_to_stop if not u.startswith("pending:")]
 
+        from main import app_state
+        app_state.wifi_left_by_user.update(udids_to_stop)
         for udid in udids_to_stop:
             await _cleanup_wifi_connection_for(udid, caller="wifi_tunnel_stop_endpoint")
             await _tear_down_tunnel(udid, caller="wifi_tunnel_stop_endpoint")
@@ -1566,6 +1581,66 @@ async def wifi_tunnel_stop(req: WifiTunnelStopRequest | None = None):
     return {"status": "stopped", "udids": udids_to_stop}
 
 
+def _sockaddr_ip(raw: bytes) -> str | None:
+    """The address in a macOS ``struct sockaddr`` (length, family, port, ...)."""
+    import ipaddress
+    if len(raw) >= 8 and raw[1] == 2:  # AF_INET
+        return str(ipaddress.IPv4Address(raw[4:8]))
+    if len(raw) >= 24 and raw[1] == 30:  # AF_INET6
+        address = ipaddress.IPv6Address(raw[8:24])
+        return str(address.ipv4_mapped or address)
+    return None
+
+
+async def _macos_wifi_phones() -> dict[str, str]:
+    """IP -> UDID of the phones macOS itself reaches over WiFi.
+
+    usbmuxd lists them with their address, which pymobiledevice3's
+    list_devices() leaves out. Empty when it cannot be asked.
+    """
+    from pymobiledevice3 import usbmux
+
+    async def _ask() -> dict:
+        mux = await usbmux.create_mux()
+        try:
+            await mux._send({"MessageType": "ListDevices"})
+            return await mux._receive(mux._tag - 1)
+        finally:
+            await mux.close()
+
+    try:
+        reply = await asyncio.wait_for(_ask(), timeout=2)
+        phones: dict[str, str] = {}
+        for item in reply.get("DeviceList", []):
+            props = item.get("Properties", {})
+            ip = _sockaddr_ip(props.get("NetworkAddress") or b"")
+            if ip and props.get("ConnectionType") == "Network":
+                phones[ip] = props["SerialNumber"]
+        return phones
+    except Exception:
+        _tunnel_logger.debug("Could not ask usbmuxd for WiFi phones", exc_info=True)
+        return {}
+
+
+async def _connected_phone_at(req: WifiTunnelStartRequest) -> str | None:
+    """The UDID of the connected phone an automatic attempt is about to try.
+
+    macOS often has the phone on WiFi already and LocWarp is connected through
+    that. Finding out by opening a tunnel took close to a minute: a scan of
+    16384 ports on the phone, then a timeout for each open one.
+    """
+    connections = _dm()._connections
+    if req.udid in connections:
+        return req.udid
+    phones = await _macos_wifi_phones()
+    udid = phones.get(req.ip)
+    if udid in connections:
+        return udid
+    if phones:
+        _tunnel_logger.info("%s is none of the phones macOS has on WiFi: %s", req.ip, ", ".join(phones))
+    return None
+
+
 @router.post("/wifi/tunnel/start-and-connect")
 async def wifi_tunnel_start_and_connect(req: WifiTunnelStartRequest):
     """Start a WiFi tunnel and immediately connect the device through it.
@@ -1575,6 +1650,12 @@ async def wifi_tunnel_start_and_connect(req: WifiTunnelStartRequest):
     primary entrypoint the frontend uses; /start and /wifi/tunnel exist as
     separate primitives but are not chained from the UI today."""
     from main import app_state
+
+    if req.skip_connected and _sys.platform == "darwin":
+        connected = await _connected_phone_at(req)
+        if connected is not None:
+            _tunnel_logger.info("WiFi tunnel to %s skipped: that phone is already connected", req.ip)
+            return {"status": "already_connected", "udid": connected}
 
     # Cap check before we even spawn a runner. Counts tunnels, not
     # dm._connections — a tunnel that's mid-handshake but not yet
@@ -1814,6 +1895,7 @@ async def connect_device(udid: str):
             status_code=409,
             detail={"code": "max_devices_reached", "message": f"已連接最多 {MAX_DEVICES} 台裝置"},
         )
+    app_state.wifi_left_by_user.discard(udid)
     try:
         await dm.connect(udid)
         await app_state.create_engine_for_device(udid)
@@ -1865,6 +1947,7 @@ async def disconnect_device(udid: str):
     is_network = conn is not None and getattr(conn, "connection_type", "") == "Network"
     has_tunnel = udid in _tunnels
     if is_network or has_tunnel:
+        app_state.wifi_left_by_user.add(udid)
         async with _tunnels_lock:
             cleaned = await _cleanup_wifi_connection_for(udid, caller="user_disconnect")
             await _tear_down_tunnel(udid, caller="user_disconnect")
@@ -2036,8 +2119,11 @@ async def unpair_device(udid: str):
         except FileNotFoundError:
             pass
         except OSError:
-            failed.append(str(p))
             _tunnel_logger.warning("Unpair: could not delete %s", p, exc_info=True)
+            # macOS keeps Apple's folder for root. usbmuxd was asked above to
+            # drop that copy, which is all an app can do about it.
+            if _sys.platform != "darwin" or p.parent == _pair_record_dirs()[0]:
+                failed.append(str(p))
 
     _tunnel_logger.info(
         "Unpaired %s: device_side=%s removed=%d failed=%d", udid, device_side, len(removed), len(failed),

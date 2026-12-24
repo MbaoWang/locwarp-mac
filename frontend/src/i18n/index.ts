@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { STRINGS, StringKey, Lang } from './strings';
+import { MAC_STRINGS } from './macStrings';
+import { IS_MAC } from '../utils/platform';
 
 interface I18nContextValue {
   lang: Lang;
@@ -41,7 +43,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const t = useCallback(
     (key: StringKey, vars?: Record<string, string | number>) => {
-      const entry = STRINGS[key];
+      const entry = (IS_MAC && MAC_STRINGS[key]) || STRINGS[key];
       if (!entry) return key;
       const raw = entry[lang] ?? entry.zh ?? key;
       return interpolate(raw, vars);

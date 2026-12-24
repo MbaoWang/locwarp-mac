@@ -72,7 +72,7 @@
 
 ## Download
 
-Only a Windows 10 / 11 (64-bit) installer is provided. It contains everything it needs; there is no Python or Node to install.
+The Windows 10 / 11 (64-bit) installer is below; for a Mac see [Mac](#mac). It contains everything it needs; there is no Python or Node to install.
 
 | Source | Link | Notes |
 | --- | --- | --- |
@@ -81,6 +81,32 @@ Only a Windows 10 / 11 (64-bit) installer is provided. It contains everything it
 
 > [!NOTE]
 > The installer is not code-signed. Windows may show a SmartScreen warning, and antivirus software may flag the backend program. If that happens, add the install folder to the exclusion list and install again.
+
+### Mac
+
+Ported in [MbaoWang/locwarp-mac](https://github.com/MbaoWang/locwarp-mac) and built by GitHub Actions. It needs no administrator rights and no iTunes.
+
+1. On [Actions](https://github.com/MbaoWang/locwarp-mac/actions/workflows/build-mac.yml), open the latest successful run and download `LocWarp-mac` from Artifacts at the bottom (requires a GitHub login). It runs on Macs with an M-series chip only.
+2. Unzip, open the DMG and drag LocWarp into Applications.
+3. The app has no Apple developer signature, so macOS blocks the first launch. Run this once in Terminal (again after each new version):
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/LocWarp.app
+   ```
+
+   Without Terminal: open the app once so it gets blocked, then press Open Anyway at the bottom of System Settings → Privacy & Security.
+4. When macOS asks whether LocWarp may find devices on your local network, allow it. Wi-Fi connections need it.
+
+The remaining steps (trust, Developer Mode, mounting the DDI) are the same as on Windows. The easiest way to mount the DDI on a Mac is to install Xcode and open it once with the iPhone plugged in.
+
+Locate PC uses macOS Location Services (Wi-Fi positioning). macOS asks for permission the first time; when no position is found it falls back to IP geolocation (city level).
+
+> [!NOTE]
+> Without a developer signature, macOS may not recognise permissions you gave to an earlier version. If Locate PC or Wi-Fi connections stop working after an update, go to System Settings → Privacy & Security → Location Services or Local Network and turn LocWarp off and on again.
+
+Differences from Windows: there is no in-app update, and other devices on the network can only open the phone control page (which asks for the PIN); everything else is limited to this Mac.
+
+You can also build it on your own Mac with `./build-mac.sh` (Python 3.13, Node.js 20+ and the compiler from `xcode-select --install`; without the compiler it still builds, but Locate PC only has IP geolocation). An app you built yourself is not blocked.
 
 ---
 

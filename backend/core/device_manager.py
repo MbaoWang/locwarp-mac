@@ -11,7 +11,8 @@ WiFi requires the device to be paired and on the same local network.
 
 For iOS 17+, a TCP tunnel via CoreDeviceTunnelProxy is established first,
 then a RemoteServiceDiscoveryService (RSD) is created over the tunnel to
-access DVT services.  This requires administrator privileges on Windows.
+access DVT services.  This requires administrator privileges on Windows;
+macOS uses a tunnel that needs none (see core/no_root_tunnel.py).
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional
@@ -32,6 +34,7 @@ from pymobiledevice3.services.simulate_location import DtSimulateLocation
 from pymobiledevice3.usbmux import list_devices
 
 from config import DEVICE_NAMES_FILE
+from core.no_root_tunnel import ENABLED as NO_ROOT_TUNNEL, make_rsd, open_tunnel
 from models.schemas import DeviceInfo
 from services.json_safe import safe_load_json, safe_write_json
 from services.location_service import (
@@ -110,6 +113,25 @@ class _ActiveConnection:
     usbmux_lockdown: object = None  # Original lockdown client (for legacy fallback on iOS 17+)
 
 
+# asyncio itself does not keep running tasks alive.
+_cleanups: set[asyncio.Task] = set()
+
+
+async def _close_all(*closers) -> None:
+    """Await each closer that is not None, in order, whatever they raise.
+
+    That includes CancelledError: a closer that waits for a task of its own
+    which the cancelled connection took down raises it too.
+    """
+    for close in closers:
+        if close is None:
+            continue
+        try:
+            await close()
+        except (Exception, asyncio.CancelledError):
+            logger.debug("Cleaning up a failed connection raised", exc_info=True)
+
+
 class DeviceManager:
     """
     Manages the full lifecycle of iOS device connections.
@@ -127,6 +149,7 @@ class DeviceManager:
     def __init__(self) -> None:
         self._connections: Dict[str, _ActiveConnection] = {}
         self._lock = asyncio.Lock()
+        self._connecting: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------
     # Discovery
@@ -233,6 +256,12 @@ class DeviceManager:
     # ------------------------------------------------------------------
 
     async def connect(self, udid: str) -> None:
+        """Connect to a device; see :meth:`_connect`. A second call for the same
+        device waits for the first instead of opening another connection."""
+        async with self._connecting.setdefault(udid, asyncio.Lock()):
+            await self._connect(udid)
+
+    async def _connect(self, udid: str) -> None:
         """
         Establish a connection appropriate for the device's iOS version.
 
@@ -300,16 +329,20 @@ class DeviceManager:
         """TCP tunnel for iOS 17+ using CoreDeviceTunnelProxy + RSD."""
         logger.debug("Establishing TCP tunnel for %s (iOS %s)", udid, ios_version)
 
+        proxy = None
+        tunnel_ctx = None
+        rsd = None
         try:
             proxy = await CoreDeviceTunnelProxy.create(lockdown)
-            tunnel_ctx = proxy.start_tcp_tunnel()
-            tunnel_result = await tunnel_ctx.__aenter__()
+            opening = open_tunnel(proxy)
+            tunnel_result = await opening.__aenter__()
+            tunnel_ctx = opening  # Only an entered context may be exited.
 
             logger.info("Tunnel established for %s: %s:%s",
                         udid, tunnel_result.address, tunnel_result.port)
 
             # Create RSD over the tunnel
-            rsd = RemoteServiceDiscoveryService((tunnel_result.address, tunnel_result.port))
+            rsd = make_rsd(tunnel_result.address, tunnel_result.port)
             await rsd.connect()
             logger.info("RSD connected for %s", udid)
 
@@ -322,16 +355,30 @@ class DeviceManager:
                 rsd=rsd,
                 usbmux_lockdown=lockdown,
             )
-        except Exception:
+        except BaseException as exc:
+            # Cancelled counts too: nothing else holds what was opened so far.
+            # In a task of its own, so that a second cancellation does not stop
+            # it half way.
+            cleanup = asyncio.create_task(_close_all(
+                rsd and rsd.close,
+                tunnel_ctx and (lambda: tunnel_ctx.__aexit__(None, None, None)),
+                proxy and proxy.close,
+            ))
+            _cleanups.add(cleanup)
+            cleanup.add_done_callback(_cleanups.discard)
+            await asyncio.shield(cleanup)
+            if not isinstance(exc, Exception):
+                raise
             logger.exception(
-                "TCP tunnel failed for %s (iOS %s). "
-                "Ensure you are running as administrator.",
+                "TCP tunnel failed for %s (iOS %s).%s",
                 udid, ios_version,
+                "" if NO_ROOT_TUNNEL else " Ensure you are running as administrator.",
             )
-            raise RuntimeError(
-                f"無法建立裝置通道 (iOS {ios_version})。"
-                f"請以系統管理員身份執行 LocWarp。"
+            hint = (
+                "請解鎖 iPhone,重新插拔 USB 線後再試一次。" if NO_ROOT_TUNNEL
+                else "請以系統管理員身份執行 LocWarp。"
             )
+            raise RuntimeError(f"無法建立裝置通道 (iOS {ios_version})。{hint}")
 
     # iOS < 17 path removed in v0.1.49 — see UnsupportedIosVersionError.
 
@@ -391,7 +438,7 @@ class DeviceManager:
         # Close tunnel proxy.
         if conn.tunnel_proxy is not None:
             try:
-                conn.tunnel_proxy.close()
+                await conn.tunnel_proxy.close()
             except Exception:
                 logger.exception("Error closing tunnel proxy for %s", udid)
 
@@ -683,7 +730,7 @@ class DeviceManager:
         # TUN interface routes may take a few seconds to become reachable
         # after the tunnel process reports ready, so retry with backoff.
         for attempt in range(1, 11):
-            rsd = RemoteServiceDiscoveryService((rsd_address, rsd_port))
+            rsd = make_rsd(rsd_address, rsd_port)
             try:
                 await rsd.connect()
                 last_exc = None
@@ -948,7 +995,10 @@ class DeviceManager:
             conn = self._connections.get(udid)
         conn_type = conn.connection_type if conn else None
 
-        if conn_type == "Network":
+        # A phone macOS has on WiFi has no tunnel runner; like one on USB it
+        # is disconnected and connected again below.
+        through_macos = sys.platform == "darwin" and conn is not None and conn.tunnel_proxy is not None
+        if conn_type == "Network" and not through_macos:
             try:
                 from api.device import _tunnels, _attempt_tunnel_restart
             except ImportError:

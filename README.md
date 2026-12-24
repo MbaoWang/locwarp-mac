@@ -72,7 +72,7 @@
 
 ## 下載
 
-目前只提供 Windows 10 / 11(64 位元)安裝檔。安裝檔已包含所有需要的元件,不用另外安裝 Python 或 Node。
+Windows 10 / 11(64 位元)安裝檔如下,Mac 請看[Mac 版](#mac-版)。安裝檔已包含所有需要的元件,不用另外安裝 Python 或 Node。
 
 | 來源 | 連結 | 說明 |
 | --- | --- | --- |
@@ -81,6 +81,32 @@
 
 > [!NOTE]
 > 安裝檔沒有數位簽章,Windows 可能顯示 SmartScreen 警告,防毒軟體也可能誤判後端程式。遇到時請把安裝資料夾加入排除清單後重新安裝。
+
+### Mac 版
+
+由 [MbaoWang/locwarp-mac](https://github.com/MbaoWang/locwarp-mac) 移植,用 GitHub Actions 自動打包。不需要系統管理員權限,也不用裝 iTunes。
+
+1. 到 [Actions](https://github.com/MbaoWang/locwarp-mac/actions/workflows/build-mac.yml) 點最新一筆成功的紀錄,在頁面下方 Artifacts 下載 `LocWarp-mac`(需登入 GitHub)。只支援 M 系列晶片的 Mac。
+2. 解壓縮後打開 DMG,把 LocWarp 拖進「應用程式」。
+3. App 沒有 Apple 開發者簽章,第一次開啟會被 macOS 擋下。在「終端機」執行一次下面這行即可(每次換新版都要再做一次):
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/LocWarp.app
+   ```
+
+   不想用終端機的話:先打開一次 App 讓它被擋,再到「系統設定 → 隱私權與安全性」最下方按「強制打開」。
+4. macOS 詢問是否允許 LocWarp 尋找區域網路上的裝置時,按「允許」,WiFi 連線才能用。
+
+其餘步驟(信任電腦、開發者模式、掛載 DDI)與 Windows 相同,見[安裝與前置設定](#安裝與前置設定)。Mac 上掛載 DDI 最簡單的方式是安裝 Xcode,接上 iPhone 後打開一次。
+
+「定位電腦」使用 macOS 定位服務(Wi-Fi 定位),第一次按下時 macOS 會詢問是否允許;抓不到位置時改用 IP 定位(城市等級)。
+
+> [!NOTE]
+> 因為沒有開發者簽章,換成新版後 macOS 可能不認得之前給過的權限。「定位電腦」或 WiFi 連線突然不能用時,到「系統設定 → 隱私權與安全性」的「定位服務」或「區域網路」,把 LocWarp 關掉再打開。
+
+與 Windows 版的差異:沒有程式內更新,要手動下載新版;同一個網路上的其他裝置只能開啟手機操控頁面(需要 PIN),其他功能只限這台 Mac 使用。
+
+也可以在自己的 Mac 上執行 `./build-mac.sh` 打包(需要 Python 3.13、Node.js 20+,以及 `xcode-select --install` 安裝的編譯工具;沒有編譯工具也能打包,但「定位電腦」只剩 IP 定位),自己打包的 App 不會被擋。
 
 ---
 

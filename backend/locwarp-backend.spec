@@ -2,6 +2,8 @@
 # PyInstaller spec for LocWarp backend (Python 3.13).
 # Build: py -3.13 -m PyInstaller backend/locwarp-backend.spec --noconfirm
 
+import sys
+
 from PyInstaller.utils.hooks import collect_all, collect_submodules, copy_metadata
 
 # pymobiledevice3 has a LOT of dynamic imports — collect everything
@@ -36,6 +38,10 @@ ddi_datas, ddi_binaries, ddi_hidden = collect_all('developer_disk_image')
 # python files and any companion binaries.
 pyimg4_datas, pyimg4_binaries, pyimg4_hidden = collect_all('pyimg4')
 pyimg4_meta = copy_metadata('pyimg4')
+if sys.platform == 'darwin':
+    # pyimg4 uses this package on macOS only, and it looks up its own
+    # version when imported, which happens while the backend starts.
+    pyimg4_meta += copy_metadata('apple_compress')
 
 # uvicorn/fastapi also need their sub-modules collected
 uvicorn_hidden = collect_submodules('uvicorn')

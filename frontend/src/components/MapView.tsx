@@ -16,6 +16,8 @@ import { resolvePipiFlowerFilter, resolvePipiKinds, resolvePipiMarkerSize, resol
 import type { PipiFlowerFilter, PipiMarkerSize, PipiMushroomFilter } from '../defaults';
 import PipiMushroomPanel from './PipiMushroomPanel';
 import { PIPI_MIN_ZOOM } from '../pipiFetchPlanner';
+import { installMacWheelZoom } from '../utils/macWheelZoom';
+import { IS_MAC } from '../utils/platform';
 
 // MapLibre's Leaflet binding looks up `window.maplibregl` rather than
 // taking it as a constructor argument. Hoist it once at module load so
@@ -549,7 +551,9 @@ const MapView: React.FC<MapViewProps> = ({
       zoomSnap: 1,
       wheelPxPerZoomLevel: 120,
       wheelDebounceTime: 60,
+      scrollWheelZoom: !IS_MAC,
     });
+    if (IS_MAC) installMacWheelZoom(map);
     const zoomCtrl = L.control.zoom({ position: 'topleft' });
     zoomCtrl.addTo(map);
     // Nudge the top-left and top-right control clusters down so they sit

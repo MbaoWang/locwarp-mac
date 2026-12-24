@@ -35,7 +35,7 @@ _VPN_KEYWORDS = (
     "vpn", "tap-", "tap windows", "wintun", "tunnel", "wireguard", "tailscale",
     "zerotier", "hamachi", "radmin", "openvpn", "clash", "mihomo", "sing-box",
     "hyper-v", "vethernet", "vmware", "virtualbox", "fortinet", "anyconnect",
-    "nordlynx", "quickfox",
+    "nordlynx", "quickfox", "utun", "ipsec",
 )
 
 # Address ranges only VPNs hand out: CGNAT (Tailscale) and the benchmark
@@ -188,7 +188,8 @@ def _check_mdns_browse(devices: list[dict], error: str | None, ip: str | None) -
 def _ping(ip: str) -> bool:
     """One ICMP echo. Blocking; run it in a thread."""
     count_flag = "-n" if sys.platform == "win32" else "-c"
-    wait = ["-w", "1000"] if sys.platform == "win32" else ["-W", "1"]
+    # -W is in milliseconds on macOS and in seconds on Linux.
+    wait = {"win32": ["-w", "1000"], "darwin": ["-W", "1000"]}.get(sys.platform, ["-W", "1"])
     try:
         proc = subprocess.run(
             ["ping", count_flag, "1", *wait, ip],
@@ -336,7 +337,8 @@ async def wifi_diagnose(ip: str = ""):
         "ip": target,
         "ip_source": source,
         "local_ip": local_ip,
-        "checks": ordered,
+        # The firewall check only knows Windows Firewall.
+        "checks": [c for c in ordered if c["id"] != "firewall" or fw_state["supported"]],
         "verdict": verdict,
         "admin": fw_state["admin"],
     }

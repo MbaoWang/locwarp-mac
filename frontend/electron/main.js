@@ -4,6 +4,7 @@ const { spawn } = require('child_process')
 const http = require('http')
 const os = require('os')
 const fs = require('fs')
+const crypto = require('crypto')
 
 // Render-mode preference (Issue #24). Win 10 stays on software rendering
 // by default — v0.2.121/125 hit a Chromium 124 GPU-sandbox crash on
@@ -224,7 +225,60 @@ const tryWindowsLocation = () => {
   })
 }
 
+// macOS Location Services, through native/mac-location.m. Same result shape as
+// tryWindowsLocation. The module is only in the packaged Mac app.
+let macLocation // undefined: not loaded yet, null: not available
+const tryMacLocation = async (promptSeconds) => {
+  if (macLocation === undefined) {
+    try {
+      macLocation = require(path.join(process.resourcesPath, 'mac-location.node'))
+    } catch (e) {
+      macLocation = null
+      console.error('[locate-pc] mac-location.node not loaded:', e && e.message)
+    }
+  }
+  if (!macLocation) return { ok: false, code: 'UNSUPPORTED', message: 'mac-location.node not loaded' }
+  try {
+    return await macLocation.locate(promptSeconds)
+  } catch (e) {
+    return { ok: false, code: 'ERROR', message: String((e && e.message) || e) }
+  }
+}
+
+// The phone page's 定位電腦 is answered by the backend, which macOS would not
+// give a location: only the app itself may ask. So the backend asks here, on a
+// loopback port and with a secret that only it is told, through its environment.
+let locationServerEnv = null
+function startLocationServer() {
+  if (locationServerEnv) return locationServerEnv
+  const secret = Buffer.from(`Bearer ${crypto.randomBytes(32).toString('hex')}`)
+  const server = http.createServer(async (req, res) => {
+    const given = Buffer.from(req.headers.authorization || '')
+    const allowed = given.length === secret.length && crypto.timingSafeEqual(given, secret)
+    if (!allowed || req.method !== 'POST' || req.url !== '/locate') {
+      res.writeHead(403).end()
+      return
+    }
+    const result = await tryMacLocation(18)
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
+  })
+  locationServerEnv = new Promise((resolve) => {
+    server.once('error', (e) => {
+      console.error('[locate-pc] location server failed:', e && e.message)
+      resolve({})
+    })
+    server.listen(0, '127.0.0.1', () => resolve({
+      LOCWARP_LOCATE_URL: `http://127.0.0.1:${server.address().port}/locate`,
+      LOCWARP_LOCATE_AUTH: secret.toString(),
+    }))
+  })
+  return locationServerEnv
+}
+
 ipcMain.handle('get-render-mode', () => {
+  // The software-rendering switch only exists for Windows GPU crashes;
+  // without an answer the Settings page leaves the row out.
+  if (process.platform !== 'win32') return null
   // Surface the current saved mode + whether the OS is the one we
   // originally bypassed (Win 10), so the Settings panel can decide
   // whether to highlight this toggle as relevant.
@@ -253,6 +307,19 @@ ipcMain.handle('relaunch-app', () => {
 })
 
 ipcMain.handle('locate-pc', async () => {
+  if (process.platform !== 'win32') {
+    // A minute to answer the permission prompt, which only shows once.
+    const mac = await tryMacLocation(60)
+    if (mac.ok) return { ...mac, via: 'macos' }
+    if (mac.code === 'DENIED') return mac
+    console.error('[locate-pc] macOS location:', mac.code, mac.message)
+    const ip = await ipFallback()
+    return ip || {
+      ok: false,
+      code: 'ALL_FAILED',
+      message: `macOS location: ${mac.code} (${mac.message}) | IP fallback: all 3 services unreachable`,
+    }
+  }
   const win = await tryWindowsLocation()
   if (win.ok) return { ...win, via: 'windows' }
   if (win.code === 'DENIED') return win
@@ -273,17 +340,23 @@ ipcMain.handle('locate-pc', async () => {
 
 // Strip the default "File Edit View Window Help" menubar — LocWarp has its
 // own in-window controls and the native menu only adds noise on Windows.
-Menu.setApplicationMenu(null)
+// macOS always shows a menu bar, and Cmd+Q / C / V / A / Z only work through
+// its items, so there it gets the standard ones.
+Menu.setApplicationMenu(process.platform === 'darwin'
+  ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+  : null)
 
 let mainWindow
 let backendProc = null
+let quitting = false
 
 function resolveBackendExe() {
   // In a packaged build, extraResources places files under process.resourcesPath
   // (e.g.  .../resources/backend/locwarp-backend.exe).  In dev, we don't spawn;
   // the developer runs `python main.py` manually.
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'backend', 'locwarp-backend.exe')
+    const name = process.platform === 'win32' ? 'locwarp-backend.exe' : 'locwarp-backend'
+    return path.join(process.resourcesPath, 'backend', name)
   }
   return null
 }
@@ -295,6 +368,19 @@ function resolveBackendExe() {
 // offer to open the folder so the user can see for themselves it is gone.
 function showBackendMissingDialog(exe, detail) {
   const zh = (app.getLocale() || '').toLowerCase().startsWith('zh')
+  if (process.platform === 'darwin') {
+    dialog.showMessageBoxSync({
+      type: 'error',
+      message: zh ? 'LocWarp 無法啟動背景服務' : 'LocWarp cannot start its background service',
+      detail: (zh
+        ? '請刪除 LocWarp,重新從 DMG 拖進「應用程式」資料夾,並依安裝說明在終端機執行一次:\n\n'
+        : 'Delete LocWarp, drag it from the DMG into Applications again, then run this once in Terminal:\n\n') +
+        'xattr -dr com.apple.quarantine /Applications/LocWarp.app' +
+        `\n\n${exe}` + (detail ? `\n${detail}` : ''),
+    })
+    app.quit()
+    return
+  }
   const msg = zh
     ? {
         title: 'LocWarp 無法啟動',
@@ -345,7 +431,20 @@ function showBackendMissingDialog(exe, detail) {
   app.quit()
 }
 
-function startBackend() {
+// Outside Windows the backend's own log is not always enough: a crash of the
+// interpreter itself never reaches it. Keep what it printed last.
+function saveStartupFailure(code, signal, output) {
+  try {
+    const dir = path.join(os.homedir(), '.locwarp', 'logs')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'backend-startup.log'),
+      `${new Date().toISOString()} LocWarp ${app.getVersion()}: backend ended with code ${code}, signal ${signal}\n\n${output}`)
+  } catch (e) {
+    console.error('[electron] could not save backend-startup.log:', e && e.message)
+  }
+}
+
+async function startBackend() {
   const exe = resolveBackendExe()
   if (!exe) return
   if (!fs.existsSync(exe)) {
@@ -353,12 +452,15 @@ function startBackend() {
     showBackendMissingDialog(exe, null)
     return
   }
+  const locationEnv = process.platform === 'darwin' ? await startLocationServer() : null
+  if (quitting) return
   console.log('[electron] spawning backend:', exe)
   try {
     backendProc = spawn(exe, [], {
       cwd: path.dirname(exe),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(locationEnv ? { env: { ...process.env, ...locationEnv } } : {}),
     })
   } catch (e) {
     console.error('[electron] backend spawn threw:', e)
@@ -374,9 +476,20 @@ function startBackend() {
   })
   backendProc.stdout.on('data', (d) => process.stdout.write(`[backend] ${d}`))
   backendProc.stderr.on('data', (d) => process.stderr.write(`[backend] ${d}`))
-  backendProc.on('exit', (code) => {
+  const proc = backendProc
+  const startedAt = Date.now()
+  let lastOutput = ''
+  proc.stderr.on('data', (d) => { lastOutput = (lastOutput + d).slice(-16384) })
+  // 'close' would be the event with all output in, but it waits for anything
+  // that inherited the pipe; a moment after 'exit' is enough.
+  proc.on('exit', (code, signal) => {
     console.log('[electron] backend exited with code', code)
-    backendProc = null
+    // stopBackend() clears backendProc first, so this was not asked for.
+    const unexpected = backendProc === proc
+    if (unexpected) backendProc = null
+    if (process.platform !== 'win32' && unexpected && code !== 0 && Date.now() - startedAt < 60000) {
+      setTimeout(() => saveStartupFailure(code, signal, lastOutput), 300)
+    }
   })
 }
 
@@ -427,6 +540,12 @@ async function createWindow() {
           details.requestHeaders['User-Agent'] =
             'LocWarp/0.1.49 (+https://github.com/keezxc1223/locwarp)'
           details.requestHeaders['Referer'] = 'https://github.com/keezxc1223/locwarp'
+        }
+        // Outside Windows the backend only answers LocWarp's own window. This
+        // page's Origin is "null", which any website can send as well, so say
+        // who is asking (backend/api/lan_guard.py).
+        if (process.platform !== 'win32' && app.isPackaged && u.host === '127.0.0.1:8777') {
+          details.requestHeaders['Origin'] = 'app://locwarp'
         }
       } catch {}
       cb({ requestHeaders: details.requestHeaders })
@@ -501,7 +620,9 @@ function sendUpdateStatus(payload) {
   }
 }
 function getUpdater() {
-  if (!app.isPackaged) return null
+  // macOS only lets a properly signed app replace itself, and this build is
+  // not; the dialog points to the download page instead.
+  if (!app.isPackaged || process.platform === 'darwin') return null
   if (updaterInstance) return updaterInstance
   try {
     const { autoUpdater } = require('electron-updater')
@@ -584,9 +705,14 @@ ipcMain.handle('update-install', () => {
 })
 
 app.whenReady().then(createWindow)
+// Quits on macOS too: the backend stops with the window, so an app left in
+// the Dock would have nothing running behind it.
 app.on('window-all-closed', () => {
   stopBackend()
-  if (process.platform !== 'darwin') app.quit()
+  app.quit()
 })
-app.on('before-quit', stopBackend)
+app.on('before-quit', () => {
+  quitting = true
+  stopBackend()
+})
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })

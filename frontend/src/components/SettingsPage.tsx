@@ -7,7 +7,7 @@ import {
   playCompletionAlert,
 } from '../services/alertSound';
 import { getInitialPosition, setInitialPosition, setPhoneAppearance } from '../services/api';
-import { useUpdateCheck, openUpdateDialog } from './UpdateChecker';
+import { useUpdateCheck, openUpdateDialog, RELEASES_PAGE } from './UpdateChecker';
 import {
   parseCoord, formatCoord, fromWgs84, useCoordSettings, setCoordSettings,
   isDefaultCoordSettings, coordBadge,
@@ -302,7 +302,7 @@ const SettingsPage: React.FC<Props> = ({ onOpenLogFolder, onEnableDeveloperMode 
           className="ios-row ios-row-tap"
           onClick={() => {
             if (update.latest) openUpdateDialog();
-            else window.open('https://github.com/keezxc1223/locwarp/releases', '_blank', 'noopener');
+            else window.open(RELEASES_PAGE, '_blank', 'noopener');
           }}
         >
           <span className="ios-row-label">{t('settings.version')}</span>

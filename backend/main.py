@@ -15,20 +15,9 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.modules.setdefault("main", sys.modules[__name__])
 
-import uvicorn
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-
-from config import API_HOST, API_PORT, SETTINGS_FILE, DEFAULT_LOCATION
-from core.device_manager import DeviceManager
-from services.cooldown import CooldownTimer
-from services.bookmarks import BookmarkManager
-from services.route_store import RouteManager
-from services.coord_format import CoordinateFormatter
-from services.reconnect import ReconnectManager
-from services.pipi_mushroom import PipiMushroomClient
-
 # Configure logging — console + rotating file in ~/.locwarp/logs/
+# Before the imports below: they load most of the program, and one that fails
+# in the packaged app would otherwise leave no trace.
 _log_fmt = "%(asctime)s [%(name)s] %(levelname)s: %(message)s"
 _log_dir = Path.home() / ".locwarp" / "logs"
 try:
@@ -46,6 +35,31 @@ except Exception:
     _handlers = [logging.StreamHandler()]
 logging.basicConfig(level=logging.INFO, format=_log_fmt, handlers=_handlers, force=True)
 logger = logging.getLogger("locwarp")
+
+
+def _log_uncaught(exc_type, exc, tb) -> None:
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc, tb)
+        return
+    logger.critical("Backend stopped by an error", exc_info=(exc_type, exc, tb))
+
+
+sys.excepthook = _log_uncaught
+
+import uvicorn
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from api.lan_guard import LanGuard
+from config import API_HOST, API_PORT, SETTINGS_FILE, DEFAULT_LOCATION
+from core.device_manager import DeviceManager
+from services.cooldown import CooldownTimer
+from services.location_service import DeviceLostError
+from services.bookmarks import BookmarkManager
+from services.route_store import RouteManager
+from services.coord_format import CoordinateFormatter
+from services.reconnect import ReconnectManager
+from services.pipi_mushroom import PipiMushroomClient
 
 
 class AppState:
@@ -83,6 +97,12 @@ class AppState:
         # idle Network tunnels so iOS doesn't drop the RSD socket when the
         # phone screen turns off. Default ON; user can toggle in the panel.
         self._wifi_keepalive_enabled: bool = True
+        # Phones the user disconnected while they were on WiFi; core/macos_wifi.py
+        # leaves those alone until they are connected by hand.
+        self.wifi_left_by_user: set[str] = set()
+        # The phone last in use, kept between launches. Only used on macOS,
+        # where any paired phone or tablet at home may be on WiFi at the start.
+        self.last_udid: str | None = None
         # Mushroom map overlay (pipimushroom.com): the Cookie header from the
         # user's own logged-in browser. Never returned to the frontend.
         self._pipi_cookie: str = ""
@@ -129,6 +149,9 @@ class AppState:
             ka = data.get("wifi_keepalive_enabled")
             if isinstance(ka, bool):
                 self._wifi_keepalive_enabled = ka
+            lu = data.get("last_udid")
+            if isinstance(lu, str) and lu:
+                self.last_udid = lu
             pc = data.get("pipi_cookie")
             if isinstance(pc, str) and pc:
                 self._pipi_cookie = pc
@@ -151,6 +174,7 @@ class AppState:
             "google_geocode_key": self._google_geocode_key,
             "arcgis_geocode_key": self._arcgis_geocode_key,
             "wifi_keepalive_enabled": self._wifi_keepalive_enabled,
+            "last_udid": self.last_udid,
             "pipi_cookie": self._pipi_cookie,
             "pipi_cookie_source": self._pipi_cookie_source,
             "pipi_cookie_updated_at": self._pipi_cookie_updated_at,
@@ -229,6 +253,9 @@ class AppState:
         # the map view away from the first device.
         if self._primary_udid is None:
             self._primary_udid = udid
+        if sys.platform == "darwin" and self._primary_udid == udid != self.last_udid:
+            self.last_udid = udid
+            self.save_settings()
 
         # DO NOT push any initial location to the device on connect. The
         # engine's current_position stays None until the user explicitly
@@ -673,6 +700,13 @@ async def _wifi_tunnel_keepalive():
                     continue
                 try:
                     await eng.location_service.set(pos.lat, pos.lng)
+                except DeviceLostError as e:
+                    logger.info("WiFi keepalive: %s does not answer any more", udid)
+                    if sys.platform == "darwin" and conn.tunnel_proxy is not None:
+                        # Connected through macOS: core/macos_wifi.py connects
+                        # it again once this one is out of the way.
+                        from api.location import _handle_device_lost
+                        await _handle_device_lost(e, udid)
                 except Exception:
                     logger.debug(
                         "WiFi keepalive re-push failed for %s", udid, exc_info=True,
@@ -764,6 +798,18 @@ async def _ensure_firewall_for_mdns():
         logger.warning("Firewall check for WiFi discovery failed", exc_info=True)
 
 
+def _startup_device(devices: list, last_udid: str | None):
+    """Which of the devices found at the start to connect; None to connect none."""
+    if sys.platform != "darwin":
+        return devices[0] if devices else None
+    # On a Mac the list has every paired device at home that is awake. Taking
+    # the first could mean the tablet while the phone is asleep, so wait for
+    # the phone (core/macos_wifi.py) unless something was plugged in.
+    last = [d for d in devices if d.udid == last_udid]
+    plugged_in = [d for d in devices if d.connection_type == "USB"]
+    return next(iter(last or plugged_in or ([] if last_udid else devices)), None)
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     import asyncio
@@ -772,12 +818,14 @@ async def lifespan(application: FastAPI):
     logger.info("LocWarp starting — scanning for devices…")
     try:
         devices = await app_state.device_manager.discover_devices()
-        if devices:
-            target = devices[0]
+        target = _startup_device(devices, app_state.last_udid)
+        if target is not None:
             logger.info("Found device %s (%s), auto-connecting…", target.name, target.udid)
             await app_state.device_manager.connect(target.udid)
             await app_state.create_engine_for_device(target.udid)
             logger.info("Auto-connected to %s", target.udid)
+        elif devices:
+            logger.info("The phone last in use is not there yet, waiting for it")
         else:
             logger.info("No iOS devices found on startup")
     except Exception:
@@ -787,6 +835,10 @@ async def lifespan(application: FastAPI):
     keepalive_task = asyncio.create_task(_wifi_tunnel_keepalive())
     pipi_keepalive_task = asyncio.create_task(_pipi_login_keepalive())
     firewall_task = asyncio.create_task(_ensure_firewall_for_mdns())
+    macos_wifi_task = None
+    if sys.platform == "darwin":
+        from core.macos_wifi import WifiWatch
+        macos_wifi_task = asyncio.create_task(WifiWatch(app_state).run())
 
     yield
 
@@ -795,6 +847,8 @@ async def lifespan(application: FastAPI):
     keepalive_task.cancel()
     pipi_keepalive_task.cancel()
     firewall_task.cancel()
+    if macos_wifi_task is not None:
+        macos_wifi_task.cancel()
     for _t in (watchdog_task, keepalive_task):
         try:
             await _t
@@ -804,7 +858,65 @@ async def lifespan(application: FastAPI):
     app_state.save_settings()
     await app_state.pipi_client.aclose()
     await app_state.device_manager.disconnect_all()
+    # After the devices: restoring their real location goes through these.
+    from api.device import stop_all_tunnels
+    try:
+        await asyncio.wait_for(stop_all_tunnels(), timeout=3)
+    except Exception:
+        logger.warning("Stopping the WiFi tunnels failed", exc_info=True)
     logger.info("LocWarp shut down")
+
+
+def _exit_with_parent() -> None:
+    """Stop this process when the app that started it is gone.
+
+    On Windows Electron terminates the backend outright. Elsewhere it only
+    asks (SIGTERM), and a crashed or force-quit app does not even do that; a
+    backend left behind keeps the port, and the next launch cannot start.
+    Packaged build only: in development the parent is a shell.
+    """
+    if sys.platform == "win32" or not getattr(sys, "frozen", False):
+        return
+    import os
+    import signal
+    import threading
+    import time
+    parent = os.getppid()
+    if parent == 1:
+        # The app crashed while this process was still loading.
+        os._exit(0)
+
+    def _watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(0.5)
+        # Ask first, so the phones get their real location back.
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(5)
+        os._exit(0)
+
+    threading.Thread(target=_watch, name="parent-watch", daemon=True).start()
+
+
+def _wait_for_free_port(timeout: float = 10.0) -> None:
+    """Let the backend of a just-closed app finish before taking its port.
+
+    Quitting returns at once while the old backend still restores the phones
+    for a moment, so quitting and reopening right away would find the port
+    taken. After the timeout uvicorn reports the conflict itself.
+    """
+    if sys.platform == "win32":
+        return
+    import socket
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind((API_HOST, API_PORT))
+                return
+            except OSError:
+                time.sleep(0.25)
 
 
 # ── FastAPI app ───────────────────────────────────────────
@@ -818,6 +930,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Added last, so it runs before everything else. Windows keeps answering the
+# whole LAN as it always has; there the firewall rule decides.
+if sys.platform != "win32":
+    app.add_middleware(LanGuard)
 
 # Register routers
 from api.device import router as device_router
@@ -866,4 +982,12 @@ if __name__ == "__main__":
     uvicorn_access = logging.getLogger("uvicorn.access")
     uvicorn_access.setLevel(logging.INFO)
     uvicorn_access.propagate = True  # route through our basicConfig handlers
-    uvicorn.run("main:app", host=API_HOST, port=API_PORT, reload=False, access_log=True)
+    _exit_with_parent()
+    _wait_for_free_port()
+    # The timeout matters where quitting is a SIGTERM: without one uvicorn
+    # waits for the UI's open connections before it shuts down.
+    # asyncio's own loop is what "auto" picks on Windows. Elsewhere it picks
+    # uvloop, which raises RuntimeError instead of OSError for a connection
+    # that is gone, and that slips past the reconnect code.
+    uvicorn.run("main:app", host=API_HOST, port=API_PORT, reload=False, access_log=True, loop="asyncio",
+                timeout_graceful_shutdown=None if sys.platform == "win32" else 2)
