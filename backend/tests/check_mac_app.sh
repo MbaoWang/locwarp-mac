@@ -21,12 +21,14 @@ hdiutil detach -quiet "$MNT"
 codesign --verify --deep --strict "$APP" || fail "signature"
 echo "ok   installed, signature is intact ($(lipo -archs "$APP/Contents/MacOS/LocWarp"))"
 
-# The oldest macOS every bundled binary accepts.
+# The oldest macOS every bundled binary accepts. otool fails on the files
+# that are not binaries, which is expected.
 find "$APP" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) -print0 |
-  xargs -0 -n 50 otool -l 2>/dev/null |
+  { xargs -0 -n 50 otool -l 2>/dev/null || true; } |
   awk '/^\//{f=$1} $1=="minos"{print $2, f} /LC_VERSION_MIN_MACOSX/{v=1} v&&$1=="version"{print $2, f; v=0}' |
   sort -t. -k1,1nr -k2,2nr > check-output/min-macos.txt
 echo "     needs macOS $(head -1 check-output/min-macos.txt | cut -d' ' -f1) or later; Info.plist says $(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")"
+head -3 check-output/min-macos.txt
 
 open -a "$APP"
 wait_up
@@ -38,6 +40,7 @@ echo "ok   device list: $DEVICES"
 curl -sf -m 30 "$URL/api/device/wifi/diagnose" > check-output/diagnose.json || fail "diagnose"
 curl -sf -m 10 "$URL/api/phone/info" | sed 's/"pin":"[0-9]*"/"pin":"-"/' > check-output/phone-info.json || fail "phone info"
 echo "ok   WiFi diagnosis and phone control answer"
+cat check-output/diagnose.json check-output/phone-info.json; echo
 sleep 8
 screencapture -x check-output/screen.png || echo "     no screenshot"
 
