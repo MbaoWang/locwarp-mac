@@ -7,7 +7,23 @@ DMG=$1
 APP=/Applications/LocWarp.app
 URL=http://127.0.0.1:8777
 mkdir -p check-output
-fail() { echo "FAIL $*"; tail -50 ~/.locwarp/logs/backend.log 2>/dev/null || true; exit 1; }
+fail() {
+  set +e
+  echo "FAIL $*"
+  ps -axo pid,ppid,etime,command | grep -i "[l]ocwarp" | cut -c1-200
+  tail -50 ~/.locwarp/logs/backend.log
+  for exe in "$APP/Contents/Resources/backend/locwarp-backend" dist-py/locwarp-backend/locwarp-backend; do
+    echo "--- $exe, run directly:"
+    ls -la "$(dirname "$exe")" | head
+    "$exe" > check-output/direct.txt 2>&1 & local pid=$!
+    sleep 20
+    kill $pid 2>/dev/null && echo "(was still running)"
+    wait $pid 2>/dev/null; echo "exit code $?"
+    tail -40 check-output/direct.txt
+  done
+  for r in ~/Library/Logs/DiagnosticReports/*ocwarp-backend*; do [ -f "$r" ] && head -c 3000 "$r"; done
+  exit 1
+}
 up() { curl -sf -m 5 -o /dev/null "$URL/"; }
 wait_up() { for _ in $(seq 60); do up && return; sleep 1; done; fail "backend did not start"; }
 wait_down() { for _ in $(seq 40); do pgrep -f "$APP/Contents" >/dev/null || return 0; sleep 0.25; done; pgrep -fl "$APP/Contents"; fail "still running after quit"; }

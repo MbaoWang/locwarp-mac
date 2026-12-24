@@ -26,7 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: apple-silicon, runner: macos-15 }
+          - { name: apple-silicon, runner: macos-26 }
           - { name: intel, runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
