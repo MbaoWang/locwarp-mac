@@ -41,6 +41,9 @@ jobs:
           test "$(id -u)" != 0
           build-py/venv/bin/python backend/tests/check_no_root_tunnel.py
 
+      - name: Check that other computers only reach the phone page
+        run: build-py/venv/bin/python backend/tests/check_lan_access.py
+
       - name: Install from the DMG and start it
         run: backend/tests/check_mac_app.sh frontend/release/*.dmg
 

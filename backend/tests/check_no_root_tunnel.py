@@ -5,12 +5,16 @@ that answers the CDTunnel handshake and runs its own TCP/IP stack with an
 echo server on it, so real IPv6/TCP crosses the tunnel:
 
     python backend/tests/check_no_root_tunnel.py
+
+Runs everything twice: on asyncio's own event loop and on uvloop, which is
+what the backend uses.
 """
 
 import asyncio
 import json
 import os
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -83,7 +87,10 @@ async def phone_main(name: str, prefix: str) -> None:
 
     async def serve(reader, writer) -> None:
         async with busy:
-            await tunnel(reader, writer)
+            try:
+                await tunnel(reader, writer)
+            except asyncio.IncompleteReadError:
+                writer.close()  # Hung up before the handshake.
 
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
     print(server.sockets[0].getsockname()[1], flush=True)
@@ -103,9 +110,18 @@ class Phone:
             stdout=asyncio.subprocess.PIPE, env=env,
         )
         self.port = int(await self.proc.stdout.readline())
+        self.alive = True
+        self.started.append(self)
 
     def pull_cable(self) -> None:
         self.proc.kill()
+        self.alive = False
+
+    started: list["Phone"] = []
+
+    @classmethod
+    def running(cls) -> int:
+        return sum(p.alive for p in cls.started)
 
 
 class Service(StartTcpTunnel):
@@ -155,12 +171,81 @@ async def main() -> None:
     phones = [Phone(f"phone{i}", f"fd00:{i}:aa") for i in range(1, 6)]
     await asyncio.gather(*(p.start() for p in phones))
     try:
+        # The first tunnel starts the shared stack, which then stays.
+        async with nrt.open_tunnel(Service(phones[0])) as t:
+            await check_echo(t, phones[0], 1000)
+        before = await leftovers()
         await checks(phones)
+        await check_runner_and_device_manager(phones)
+        after = await leftovers()
+        assert after == before, f"leaked: (tasks, fds) went from {before} to {after}"
+        print("ok   no task or file descriptor left behind")
     finally:
         for p in phones:
             if p.proc.returncode is None:
                 p.proc.kill()
             await p.proc.wait()
+
+
+async def leftovers() -> tuple[int, int]:
+    """(tasks, open file descriptors). A phone's process holds some too, so
+    they are counted out."""
+    await asyncio.sleep(0.5)
+    return len(asyncio.all_tasks()), len(os.listdir("/dev/fd")) - Phone.running()
+
+
+async def check_runner_and_device_manager(phones: list[Phone]) -> None:
+    from core import device_manager, wifi_tunnel
+
+    async def fake_remotepairing(udid, ip, port, **kwargs):
+        return Service(next(p for p in phones if p.name == udid))
+
+    nrt.tunnel_service.create_core_device_tunnel_service_using_remotepairing = fake_remotepairing
+
+    # A normal stop must leave the transport up until the plane is closed.
+    transport_up = []
+    plane_exit = nrt._us.UserspaceDialPlane.__aexit__
+
+    async def spy(self, *exc):
+        transport_up.append(not reader_task.done())
+        await plane_exit(self, *exc)
+
+    runner = wifi_tunnel.TunnelRunner()
+    await runner.start("phone1", "x", 1)
+    reader_task = next(t for t in asyncio.all_tasks() if t.get_name().startswith("sock-read-task"))
+    nrt._us.UserspaceDialPlane.__aexit__ = spy
+    await runner.stop()
+    nrt._us.UserspaceDialPlane.__aexit__ = plane_exit
+    assert transport_up == [True], transport_up
+    assert reader_task.done() and not nrt._planes
+    print("ok   stopping a WiFi tunnel closes connections before the transport")
+
+    # Cancelled while the phone is not answering, and while still opening.
+    class Proxy:
+        closed = 0
+
+        @classmethod
+        async def create(cls, lockdown):
+            service = Service(phones[0])
+
+            async def close():
+                cls.closed += 1
+
+            service.close = close
+            return service
+
+    device_manager.CoreDeviceTunnelProxy = Proxy
+    dm = device_manager.DeviceManager()
+    delays = (0, 0.002, 0.005, 0.02, 0.5)
+    for delay in delays:
+        task = asyncio.create_task(dm._connect_tunnel("phone1", None, "26.0"))
+        await asyncio.sleep(delay)
+        task.cancel()
+        await asyncio.wait({task})
+        assert task.cancelled()
+        assert not nrt._planes and not nrt.stack.interfaces.values(), delay
+    assert Proxy.closed >= len(delays) - 1  # The first may not have begun.
+    print("ok   a cancelled USB connection leaves nothing open")
 
 
 async def checks(phones: list[Phone]) -> None:
@@ -225,5 +310,12 @@ async def checks(phones: list[Phone]) -> None:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["phone"]:
         asyncio.run(phone_main(*sys.argv[2:4]))
-    else:
+    elif sys.argv[1:2] == ["uvloop"]:
+        import uvloop
+        uvloop.run(main())
+    elif sys.argv[1:2] == ["asyncio"]:
         asyncio.run(main())
+    else:
+        for loop in ("asyncio", "uvloop"):
+            print(f"-- {loop}", flush=True)
+            subprocess.run([sys.executable, __file__, loop], check=True)

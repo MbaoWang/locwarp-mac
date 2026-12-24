@@ -63,6 +63,8 @@ if ENABLED:
         """``UserspaceTun`` that is one interface of the shared stack instead
         of owning the stack."""
 
+        _fd_registered = False
+
         async def up(self) -> None:
             self._mtu = min(self._mtu, _us.INTERFACE_MTU)
             network = ipaddress.ip_interface(f"{self._addr}/64").network
@@ -74,6 +76,7 @@ if ENABLED:
                     if ipaddress.ip_address(str(host.address)) in network:
                         raise ConnectionError(f"tunnel network {network} is already in use")
                 register_interface_fd(self._pend)
+                self._fd_registered = True
                 self._ifidx = stack.add_interface(
                     fd=self._pend.fileno(),
                     layer=InterfaceLayer.L2,
@@ -108,15 +111,15 @@ if ENABLED:
                     if self._ifidx is not None:
                         iface = stack.remove_interface(self._ifidx)
                         # Let its worker tasks end before their fd is closed.
-                        for part in (iface, getattr(iface, "_arp_cache", None),
-                                     getattr(iface, "_nd_cache", None)):
+                        for part in (iface, *(getattr(iface, name, None) for name in (
+                                "_dhcp6_client", "_arp_cache", "_nd_cache"))):
                             wait_stopped = getattr(part, "wait_stopped", None)
                             if wait_stopped is not None:
                                 await wait_stopped()
             except Exception:
                 logger.warning("Removing the tunnel interface failed", exc_info=True)
             finally:
-                if self._ifidx is not None:
+                if self._fd_registered:
                     unregister_interface_fd(self._pend)
                 for s in (self._peer, self._pend):
                     with suppress(OSError):
@@ -167,9 +170,11 @@ async def open_tunnel(service):
                 del _planes[result.address]
             # Before the watcher: cancelling it also ends the tunnel's read
             # task, and closing the plane still has goodbyes to send.
-            await plane.__aexit__(None, None, None)
-            watcher.cancel()
-            await asyncio.wait({watcher})
+            try:
+                await plane.__aexit__(None, None, None)
+            finally:
+                watcher.cancel()
+                await asyncio.wait({watcher})
 
 
 def make_rsd(address: str, port: int) -> RemoteServiceDiscoveryService:

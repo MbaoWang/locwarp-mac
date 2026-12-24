@@ -22,6 +22,18 @@ echo "== [2/3] Frontend (Vite)"
 cd "$ROOT/frontend"
 npm ci --no-audit --no-fund
 npm run build
+# 定位電腦 uses macOS Location Services through this small module. Without the
+# compiler (xcode-select --install) the app is built anyway and locates by IP.
+NODE_INCLUDE=$(node -p 'require("path").resolve(process.execPath, "../../include/node")')
+rm -f native/mac-location.node
+if xcode-select -p >/dev/null 2>&1 && [ -f "$NODE_INCLUDE/node_api.h" ]; then
+  xcrun clang -O2 -Wall -Wextra -fobjc-arc -mmacosx-version-min=13.0 \
+    -bundle -undefined dynamic_lookup -I"$NODE_INCLUDE" \
+    -framework Foundation -framework CoreLocation \
+    native/mac-location.m -o native/mac-location.node
+else
+  echo "warning: no C compiler or Node.js headers, 定位電腦 will only use the IP address"
+fi
 
 echo "== [3/3] App and DMG (electron-builder)"
 rm -rf release

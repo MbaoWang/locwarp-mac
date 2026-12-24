@@ -69,19 +69,19 @@ class TunnelRunner:
                 # here is what wires up the existing auto-restart machinery.
                 stop_task = asyncio.create_task(self._stop.wait())
                 closed_task = asyncio.create_task(tunnel.client.wait_closed())
+                # Nothing awaits it below, so take its exception here.
+                closed_task.add_done_callback(lambda t: t.cancelled() or t.exception())
                 try:
-                    _, pending = await asyncio.wait(
+                    await asyncio.wait(
                         [stop_task, closed_task],
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                 finally:
-                    for t in (stop_task, closed_task):
-                        if not t.done():
-                            t.cancel()
-                            try:
-                                await t
-                            except (asyncio.CancelledError, Exception):
-                                pass
+                    stop_task.cancel()
+                    # closed_task is left alone on purpose. wait_closed()
+                    # awaits the tunnel's read task itself, so cancelling it
+                    # would cut the transport while the context below still
+                    # has connections to close. It ends when that is done.
 
                 if self._stop.is_set():
                     logger.info("Tunnel stop signal received; closing context")

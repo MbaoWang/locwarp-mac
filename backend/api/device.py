@@ -807,6 +807,15 @@ async def _tear_down_tunnel(udid: str, *, caller: str) -> None:
             _tunnel_logger.exception("[%s] runner.stop failed for %s", caller, udid)
 
 
+async def stop_all_tunnels() -> None:
+    """Stop every WiFi tunnel and its watchdog. For the backend's shutdown."""
+    async with _tunnels_lock:
+        await asyncio.gather(*(
+            _tear_down_tunnel(udid, caller="shutdown")
+            for udid in {*_tunnels, *_tunnel_watchdogs}
+        ))
+
+
 # Restart backoff sequence (seconds). Three attempts cover most WiFi blips
 # (transient packet loss, brief screen-lock pause) without sitting on a dead
 # tunnel for an unbounded time. Total worst-case wait ~21s before final
@@ -1906,6 +1915,7 @@ async def device_info(udid: str):
 # ── Paired devices (連線過的裝置) ─────────────────────────
 
 import re as _re
+import sys as _sys
 from pathlib import Path as _Path
 
 # UDIDs: 8-16 hex (A12+) or 40 hex (older). SystemConfiguration.plist and
@@ -2036,8 +2046,11 @@ async def unpair_device(udid: str):
         except FileNotFoundError:
             pass
         except OSError:
-            failed.append(str(p))
             _tunnel_logger.warning("Unpair: could not delete %s", p, exc_info=True)
+            # macOS keeps Apple's folder for root. usbmuxd was asked above to
+            # drop that copy, which is all an app can do about it.
+            if _sys.platform != "darwin" or p.parent == _pair_record_dirs()[0]:
+                failed.append(str(p))
 
     _tunnel_logger.info(
         "Unpaired %s: device_side=%s removed=%d failed=%d", udid, device_side, len(removed), len(failed),

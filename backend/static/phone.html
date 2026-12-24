@@ -1884,9 +1884,9 @@
     locating = true;
     refreshMore();
     try {
-      // Windows can take up to 15 s to get a fix.
+      // Windows and macOS can take up to 18 s to get a fix.
       const r = await api('/api/phone/locate_pc');
-      const note = r.via === 'windows' ? t('locate_note', { m: Math.round(r.accuracy) }) : t('locate_note_ip');
+      const note = r.via === 'windows' || r.via === 'macos' ? t('locate_note', { m: Math.round(r.accuracy) }) : t('locate_note_ip');
       locating = false;
       refreshMore();
       offerPlace({ lat: r.lat, lng: r.lng, name: t('locate_title'), note }, backToMore);

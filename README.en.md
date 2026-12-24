@@ -99,9 +99,14 @@ Ported in [MbaoWang/locwarp-mac](https://github.com/MbaoWang/locwarp-mac) and bu
 
 The remaining steps (trust, Developer Mode, mounting the DDI) are the same as on Windows. The easiest way to mount the DDI on a Mac is to install Xcode and open it once with the iPhone plugged in.
 
-Differences from Windows: Locate PC only has IP geolocation (city level), and there is no in-app update.
+Locate PC uses macOS Location Services (Wi-Fi positioning). macOS asks for permission the first time; when no position is found it falls back to IP geolocation (city level).
 
-You can also build it on your own Mac with `./build-mac.sh` (Python 3.13 and Node.js 20+). An app you built yourself is not blocked.
+> [!NOTE]
+> Without a developer signature, macOS may not recognise permissions you gave to an earlier version. If Locate PC or Wi-Fi connections stop working after an update, go to System Settings → Privacy & Security → Location Services or Local Network and turn LocWarp off and on again.
+
+Differences from Windows: there is no in-app update, and other devices on the network can only open the phone control page (which asks for the PIN); everything else is limited to this Mac.
+
+You can also build it on your own Mac with `./build-mac.sh` (Python 3.13, Node.js 20+ and the compiler from `xcode-select --install`; without the compiler it still builds, but Locate PC only has IP geolocation). An app you built yourself is not blocked.
 
 ---
 

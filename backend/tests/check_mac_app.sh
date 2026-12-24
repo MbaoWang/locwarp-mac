@@ -12,6 +12,8 @@ fail() {
   echo "FAIL $*"
   ps -axo pid,ppid,etime,command | grep -i "[l]ocwarp" | cut -c1-200
   tail -50 ~/.locwarp/logs/backend.log
+  cat ~/.locwarp/logs/backend-startup.log
+  tail -30 check-output/app.log
   for exe in "$APP/Contents/Resources/backend/locwarp-backend" dist-py/locwarp-backend/locwarp-backend; do
     echo "--- $exe, run directly:"
     ls -la "$(dirname "$exe")" | head
@@ -35,6 +37,9 @@ ditto "$MNT/LocWarp.app" "$APP"
 hdiutil detach -quiet "$MNT"
 
 codesign --verify --deep --strict "$APP" || fail "signature"
+[ -f "$APP/Contents/Resources/mac-location.node" ] || fail "mac-location.node is missing"
+codesign --verify --strict "$APP/Contents/Resources/mac-location.node" || fail "mac-location.node signature"
+plutil -extract NSLocationUsageDescription raw "$APP/Contents/Info.plist" >/dev/null || fail "no location usage text"
 echo "ok   installed, signature is intact ($(lipo -archs "$APP/Contents/MacOS/LocWarp"))"
 
 # The oldest macOS every bundled binary accepts. otool fails on the files
@@ -46,7 +51,7 @@ find "$APP" -type f \( -perm -u+x -o -name '*.so' -o -name '*.dylib' \) -print0 
 echo "     needs macOS $(head -1 check-output/min-macos.txt | cut -d' ' -f1) or later; Info.plist says $(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")"
 head -3 check-output/min-macos.txt
 
-open -a "$APP"
+open -a "$APP" --stdout "$PWD/check-output/app.log" --stderr "$PWD/check-output/app.log"
 wait_up
 echo "ok   app opened, backend answers"
 ps -axo user,comm | grep "$APP" | grep -q '^root' && fail "something runs as root"
@@ -57,7 +62,27 @@ curl -sf -m 30 "$URL/api/device/wifi/diagnose" > check-output/diagnose.json || f
 curl -sf -m 10 "$URL/api/phone/info" | sed 's/"pin":"[0-9]*"/"pin":"-"/' > check-output/phone-info.json || fail "phone info"
 echo "ok   WiFi diagnosis and phone control answer"
 cat check-output/diagnose.json check-output/phone-info.json; echo
-sleep 8
+
+LAN=$(ipconfig getifaddr "$(route -n get default | awk '/interface:/{print $2}')")
+code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$1"; }
+[ "$(code "http://$LAN:8777/phone")" = 200 ] || fail "phone page over the LAN"
+[ "$(code "http://$LAN:8777/api/device/list")" = 403 ] || fail "desktop API is open to the LAN"
+echo "ok   over the LAN only the phone page answers"
+
+# 定位電腦 as the phone asks for it: backend -> app -> Location Services.
+# Nobody answers the permission prompt here, so running out of time (then the
+# IP address is used) or a refusal both show that the whole chain works.
+PIN=$(curl -sf "$URL/api/phone/info" | sed 's/.*"pin":"\([0-9]*\)".*/\1/')
+TOKEN=$(curl -sf -H 'Content-Type: application/json' -d "{\"pin\":\"$PIN\"}" "$URL/api/phone/auth" | sed 's/.*"token":"\([0-9a-f]*\)".*/\1/')
+(sleep 6; screencapture -x check-output/locate.png; pgrep -fl CoreLocationAgent > check-output/prompt.txt) &
+LOCATED=$(curl -s -m 60 -w ' HTTP %{http_code}' -H "X-LocWarp-Token: $TOKEN" "$URL/api/phone/locate_pc" | sed -E 's/("(lat|lng)":-?[0-9]+)\.[0-9]+/\1/g')
+NATIVE=$(grep "locate-pc: macos location gave" ~/.locwarp/logs/backend.log | tail -1 | sed 's/.*gave \([A-Z]*\).*/\1/' || true)
+echo "     locate: $LOCATED | Location Services: ${NATIVE:-answered}"
+echo "     prompt process: $(cat check-output/prompt.txt 2>/dev/null)"
+/usr/bin/log show --last 1m --style compact --predicate 'process == "locationd"' 2>/dev/null | grep -i locwarp | cut -c1-300 | tail -8 || true
+grep "locate-pc" check-output/app.log || true
+case "$NATIVE" in ""|TIMEOUT|DENIED) ;; *) fail "the location module did not work" ;; esac
+echo "ok   Locate PC reaches macOS Location Services"
 screencapture -x check-output/screen.png || echo "     no screenshot"
 
 osascript -e 'tell application "LocWarp" to quit' || pkill -x LocWarp

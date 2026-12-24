@@ -104,12 +104,20 @@
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
       "extendInfo": {
+        "NSLocationUsageDescription": "LocWarp uses your Mac's location only when you press Locate PC.",
+        "NSLocationWhenInUseUsageDescription": "LocWarp uses your Mac's location only when you press Locate PC.",
         "NSLocalNetworkUsageDescription": "LocWarp connects to your iPhone over Wi-Fi.",
         "NSBonjourServices": [
           "_remotepairing._tcp",
           "_apple-mobdev2._tcp"
         ]
-      }
+      },
+      "extraResources": [
+        {
+          "from": "native/mac-location.node",
+          "to": "mac-location.node"
+        }
+      ]
     },
     "dmg": {
       "artifactName": "LocWarp-${version}-mac-${arch}.${ext}"

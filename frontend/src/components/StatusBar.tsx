@@ -743,8 +743,9 @@ const StatusBar: React.FC<StatusBarProps> = ({
                   {t('status.locate_pc_accuracy').replace('{m}', Math.round(locatePcResult.accuracy).toString())}
                 </div>
                 <div style={{ fontSize: 11, opacity: 0.5, marginBottom: 14 }}>
-                  {t(locatePcResult.via === 'windows' ? 'status.locate_pc_source_wifi' : 'status.locate_pc_source_ip')}
-                  {locatePcResult.via !== 'windows' && ` · ${locatePcResult.via}`}
+                  {['windows', 'macos'].includes(locatePcResult.via)
+                    ? t('status.locate_pc_source_wifi')
+                    : `${t('status.locate_pc_source_ip')} · ${locatePcResult.via}`}
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {onLocatePcFly && (

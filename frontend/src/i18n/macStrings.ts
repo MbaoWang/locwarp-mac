@@ -4,12 +4,20 @@ import type { Lang, StringKey } from './strings';
 // and updates are a manual download. Keys not listed here use STRINGS.
 export const MAC_STRINGS: Partial<Record<StringKey, Record<Lang, string>>> = {
   'status.locate_pc_tooltip': {
-    zh: '抓取此電腦的大概位置 (IP 定位, 通常為城市等級)',
-    en: 'Detect this Mac\'s approximate location (IP geolocation, usually city-level)',
+    zh: '抓取這台 Mac 的目前位置 (macOS 定位服務, 會有誤差)',
+    en: 'Detect this Mac\'s location with Location Services (some inaccuracy expected)',
+  },
+  'status.locate_pc_denied': {
+    zh: 'macOS 沒有允許 LocWarp 使用定位服務。請到 系統設定 → 隱私權與安全性 → 定位服務, 開啟「定位服務」並打開 LocWarp, 再試一次。已經是打開的話, 請關掉再開一次',
+    en: 'macOS has not allowed LocWarp to use Location Services. Go to System Settings → Privacy & Security → Location Services, turn on Location Services and LocWarp, then try again. If LocWarp is already on, turn it off and on again.',
+  },
+  'status.locate_pc_source_wifi': {
+    zh: '來源: macOS 定位服務 (Wi-Fi)',
+    en: 'Source: macOS Location Services (Wi-Fi)',
   },
   'status.locate_pc_ip_fallback_failed': {
-    zh: 'IP 定位失敗了, 請手動在地圖上點擊位置',
-    en: 'IP geolocation failed. Please pin the location manually on the map.',
+    zh: 'macOS 定位服務跟 IP 定位都失敗了, 請手動在地圖上點擊位置',
+    en: 'Location Services and IP positioning both failed. Please pin the location manually on the map.',
   },
   'wifi.warning_body': {
     zh: '本 WiFi Tunnel(USB 拔除)模式透過 pymobiledevice3 的 RemotePairing 協議與 iOS 裝置建立 TLS-PSK 加密通道,再於其上封裝 TCP tunnel 以存取 RemoteXPC / RSD 服務。需 Python 3.13+ 的原生 TLS-PSK 支援,且必須先經 USB 配對、取得 remote pair record 方可使用。\n\n由於各家網路卡驅動、VPN 客戶端、第三方防火牆、路由器 mDNS/Bonjour 支援與作業系統修補等級差異,此模式並非在所有電腦上皆能穩定建立 Tunnel,部分環境可能出現以下情況:\n\n• RemotePairing 握手失敗或 RSD 連線逾時\n• 裝置 IP/Port 無法被自動探索\n• macOS 沒有允許 LocWarp 使用「區域網路」\n• iPhone 螢幕鎖定或 WiFi 瞬斷時 tunnel 斷線須重連\n\n若您的環境無法成功建立 Tunnel,建議改用 USB 連線;USB 模式透過 usbmuxd 相容性最佳且不需此側欄。',
@@ -22,6 +30,10 @@ export const MAC_STRINGS: Partial<Record<StringKey, Record<Lang, string>>> = {
   'wifi.tunnel_admin_hint': {
     zh: '必須先通過 USB 信任,並在 macOS 詢問時允許 LocWarp 使用「區域網路」。',
     en: 'Device must be paired via USB first. Allow LocWarp to use the local network when macOS asks.',
+  },
+  'wifi.diag_tooltip': {
+    zh: '逐項檢查網路、區域網路權限與配對,找出連不上的原因',
+    en: 'Checks the network, local network permission and pairing one by one to find why it will not connect',
   },
   'wifi.diag_send_fail': {
     zh: '送不出去,可能是 macOS 沒有允許 LocWarp 使用區域網路',

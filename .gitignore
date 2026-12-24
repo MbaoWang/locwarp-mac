@@ -47,3 +47,6 @@ dist-ext/
 
 # macOS packaging check output
 check-output/
+
+# Compiled by build-mac.sh
+frontend/native/*.node

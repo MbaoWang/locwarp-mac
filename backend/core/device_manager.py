@@ -302,12 +302,14 @@ class DeviceManager:
         """TCP tunnel for iOS 17+ using CoreDeviceTunnelProxy + RSD."""
         logger.debug("Establishing TCP tunnel for %s (iOS %s)", udid, ios_version)
 
+        proxy = None
         tunnel_ctx = None
-        tunnel_result = None
+        rsd = None
         try:
             proxy = await CoreDeviceTunnelProxy.create(lockdown)
-            tunnel_ctx = open_tunnel(proxy)
-            tunnel_result = await tunnel_ctx.__aenter__()
+            opening = open_tunnel(proxy)
+            tunnel_result = await opening.__aenter__()
+            tunnel_ctx = opening  # Only an entered context may be exited.
 
             logger.info("Tunnel established for %s: %s:%s",
                         udid, tunnel_result.address, tunnel_result.port)
@@ -326,18 +328,25 @@ class DeviceManager:
                 rsd=rsd,
                 usbmux_lockdown=lockdown,
             )
-        except Exception:
+        except BaseException as exc:
+            # Cancelled counts too: nothing else holds what was opened so far.
+            for close in (
+                rsd and rsd.close,
+                tunnel_ctx and (lambda: tunnel_ctx.__aexit__(None, None, None)),
+                proxy and proxy.close,
+            ):
+                if close:
+                    try:
+                        await close()
+                    except Exception:
+                        logger.debug("Cleaning up a failed connection raised", exc_info=True)
+            if not isinstance(exc, Exception):
+                raise
             logger.exception(
                 "TCP tunnel failed for %s (iOS %s).%s",
                 udid, ios_version,
                 "" if NO_ROOT_TUNNEL else " Ensure you are running as administrator.",
             )
-            if tunnel_result is not None:
-                # The tunnel came up but the phone did not answer through it.
-                try:
-                    await tunnel_ctx.__aexit__(None, None, None)
-                except Exception:
-                    logger.debug("Closing the failed tunnel raised", exc_info=True)
             hint = (
                 "請解鎖 iPhone,重新插拔 USB 線後再試一次。" if NO_ROOT_TUNNEL
                 else "請以系統管理員身份執行 LocWarp。"

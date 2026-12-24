@@ -4,6 +4,7 @@ const { spawn } = require('child_process')
 const http = require('http')
 const os = require('os')
 const fs = require('fs')
+const crypto = require('crypto')
 
 // Render-mode preference (Issue #24). Win 10 stays on software rendering
 // by default — v0.2.121/125 hit a Chromium 124 GPU-sandbox crash on
@@ -224,6 +225,56 @@ const tryWindowsLocation = () => {
   })
 }
 
+// macOS Location Services, through native/mac-location.m. Same result shape as
+// tryWindowsLocation. The module is only in the packaged Mac app.
+let macLocation // undefined: not loaded yet, null: not available
+const tryMacLocation = async (promptSeconds) => {
+  if (macLocation === undefined) {
+    try {
+      macLocation = require(path.join(process.resourcesPath, 'mac-location.node'))
+    } catch (e) {
+      macLocation = null
+      console.error('[locate-pc] mac-location.node not loaded:', e && e.message)
+    }
+  }
+  if (!macLocation) return { ok: false, code: 'UNSUPPORTED', message: 'mac-location.node not loaded' }
+  try {
+    return await macLocation.locate(promptSeconds)
+  } catch (e) {
+    return { ok: false, code: 'ERROR', message: String((e && e.message) || e) }
+  }
+}
+
+// The phone page's 定位電腦 is answered by the backend, which macOS would not
+// give a location: only the app itself may ask. So the backend asks here, on a
+// loopback port and with a secret that only it is told, through its environment.
+let locationServerEnv = null
+function startLocationServer() {
+  if (locationServerEnv) return locationServerEnv
+  const secret = Buffer.from(`Bearer ${crypto.randomBytes(32).toString('hex')}`)
+  const server = http.createServer(async (req, res) => {
+    const given = Buffer.from(req.headers.authorization || '')
+    const allowed = given.length === secret.length && crypto.timingSafeEqual(given, secret)
+    if (!allowed || req.method !== 'POST' || req.url !== '/locate') {
+      res.writeHead(403).end()
+      return
+    }
+    const result = await tryMacLocation(18)
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
+  })
+  locationServerEnv = new Promise((resolve) => {
+    server.once('error', (e) => {
+      console.error('[locate-pc] location server failed:', e && e.message)
+      resolve({})
+    })
+    server.listen(0, '127.0.0.1', () => resolve({
+      LOCWARP_LOCATE_URL: `http://127.0.0.1:${server.address().port}/locate`,
+      LOCWARP_LOCATE_AUTH: secret.toString(),
+    }))
+  })
+  return locationServerEnv
+}
+
 ipcMain.handle('get-render-mode', () => {
   // The software-rendering switch only exists for Windows GPU crashes;
   // without an answer the Settings page leaves the row out.
@@ -257,10 +308,17 @@ ipcMain.handle('relaunch-app', () => {
 
 ipcMain.handle('locate-pc', async () => {
   if (process.platform !== 'win32') {
-    // Location Services on macOS would need native CoreLocation code, which
-    // LocWarp does not have, so IP geolocation is all there is.
+    // A minute to answer the permission prompt, which only shows once.
+    const mac = await tryMacLocation(60)
+    if (mac.ok) return { ...mac, via: 'macos' }
+    if (mac.code === 'DENIED') return mac
+    console.error('[locate-pc] macOS location:', mac.code, mac.message)
     const ip = await ipFallback()
-    return ip || { ok: false, code: 'ALL_FAILED', message: 'IP geolocation: all 3 services unreachable' }
+    return ip || {
+      ok: false,
+      code: 'ALL_FAILED',
+      message: `macOS location: ${mac.code} (${mac.message}) | IP fallback: all 3 services unreachable`,
+    }
   }
   const win = await tryWindowsLocation()
   if (win.ok) return { ...win, via: 'windows' }
@@ -372,7 +430,20 @@ function showBackendMissingDialog(exe, detail) {
   app.quit()
 }
 
-function startBackend() {
+// Outside Windows the backend's own log is not always enough: a crash of the
+// interpreter itself never reaches it. Keep what it printed last.
+function saveStartupFailure(code, signal, output) {
+  try {
+    const dir = path.join(os.homedir(), '.locwarp', 'logs')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'backend-startup.log'),
+      `${new Date().toISOString()} LocWarp ${app.getVersion()}: backend ended with code ${code}, signal ${signal}\n\n${output}`)
+  } catch (e) {
+    console.error('[electron] could not save backend-startup.log:', e && e.message)
+  }
+}
+
+async function startBackend() {
   const exe = resolveBackendExe()
   if (!exe) return
   if (!fs.existsSync(exe)) {
@@ -380,12 +451,14 @@ function startBackend() {
     showBackendMissingDialog(exe, null)
     return
   }
+  const locationEnv = process.platform === 'darwin' ? await startLocationServer() : null
   console.log('[electron] spawning backend:', exe)
   try {
     backendProc = spawn(exe, [], {
       cwd: path.dirname(exe),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(locationEnv ? { env: { ...process.env, ...locationEnv } } : {}),
     })
   } catch (e) {
     console.error('[electron] backend spawn threw:', e)
@@ -402,9 +475,19 @@ function startBackend() {
   backendProc.stdout.on('data', (d) => process.stdout.write(`[backend] ${d}`))
   backendProc.stderr.on('data', (d) => process.stderr.write(`[backend] ${d}`))
   const proc = backendProc
-  proc.on('exit', (code) => {
+  const startedAt = Date.now()
+  let lastOutput = ''
+  proc.stderr.on('data', (d) => { lastOutput = (lastOutput + d).slice(-16384) })
+  // 'close' would be the event with all output in, but it waits for anything
+  // that inherited the pipe; a moment after 'exit' is enough.
+  proc.on('exit', (code, signal) => {
     console.log('[electron] backend exited with code', code)
-    if (backendProc === proc) backendProc = null
+    // stopBackend() clears backendProc first, so this was not asked for.
+    const unexpected = backendProc === proc
+    if (unexpected) backendProc = null
+    if (process.platform !== 'win32' && unexpected && code !== 0 && Date.now() - startedAt < 60000) {
+      setTimeout(() => saveStartupFailure(code, signal, lastOutput), 300)
+    }
   })
 }
 

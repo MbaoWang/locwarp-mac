@@ -15,20 +15,9 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.modules.setdefault("main", sys.modules[__name__])
 
-import uvicorn
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-
-from config import API_HOST, API_PORT, SETTINGS_FILE, DEFAULT_LOCATION
-from core.device_manager import DeviceManager
-from services.cooldown import CooldownTimer
-from services.bookmarks import BookmarkManager
-from services.route_store import RouteManager
-from services.coord_format import CoordinateFormatter
-from services.reconnect import ReconnectManager
-from services.pipi_mushroom import PipiMushroomClient
-
 # Configure logging — console + rotating file in ~/.locwarp/logs/
+# Before the imports below: they load most of the program, and one that fails
+# in the packaged app would otherwise leave no trace.
 _log_fmt = "%(asctime)s [%(name)s] %(levelname)s: %(message)s"
 _log_dir = Path.home() / ".locwarp" / "logs"
 try:
@@ -46,6 +35,30 @@ except Exception:
     _handlers = [logging.StreamHandler()]
 logging.basicConfig(level=logging.INFO, format=_log_fmt, handlers=_handlers, force=True)
 logger = logging.getLogger("locwarp")
+
+
+def _log_uncaught(exc_type, exc, tb) -> None:
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc, tb)
+        return
+    logger.critical("Backend stopped by an error", exc_info=(exc_type, exc, tb))
+
+
+sys.excepthook = _log_uncaught
+
+import uvicorn
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from api.lan_guard import LanGuard
+from config import API_HOST, API_PORT, SETTINGS_FILE, DEFAULT_LOCATION
+from core.device_manager import DeviceManager
+from services.cooldown import CooldownTimer
+from services.bookmarks import BookmarkManager
+from services.route_store import RouteManager
+from services.coord_format import CoordinateFormatter
+from services.reconnect import ReconnectManager
+from services.pipi_mushroom import PipiMushroomClient
 
 
 class AppState:
@@ -804,6 +817,12 @@ async def lifespan(application: FastAPI):
     app_state.save_settings()
     await app_state.pipi_client.aclose()
     await app_state.device_manager.disconnect_all()
+    # After the devices: restoring their real location goes through these.
+    from api.device import stop_all_tunnels
+    try:
+        await asyncio.wait_for(stop_all_tunnels(), timeout=3)
+    except Exception:
+        logger.warning("Stopping the WiFi tunnels failed", exc_info=True)
     logger.info("LocWarp shut down")
 
 
@@ -822,6 +841,9 @@ def _exit_with_parent() -> None:
     import threading
     import time
     parent = os.getppid()
+    if parent == 1:
+        # The app crashed while this process was still loading.
+        os._exit(0)
 
     def _watch() -> None:
         while os.getppid() == parent:
@@ -867,6 +889,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Added last, so it runs before everything else. Windows keeps answering the
+# whole LAN as it always has; there the firewall rule decides.
+if sys.platform != "win32":
+    app.add_middleware(LanGuard)
 
 # Register routers
 from api.device import router as device_router
@@ -920,4 +946,4 @@ if __name__ == "__main__":
     # The timeout matters where quitting is a SIGTERM: without one uvicorn
     # waits for the UI's open connections before it shuts down.
     uvicorn.run("main:app", host=API_HOST, port=API_PORT, reload=False, access_log=True,
-                timeout_graceful_shutdown=2)
+                timeout_graceful_shutdown=None if sys.platform == "win32" else 2)
