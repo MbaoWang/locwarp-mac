@@ -6,15 +6,13 @@ echo server on it, so real IPv6/TCP crosses the tunnel:
 
     python backend/tests/check_no_root_tunnel.py
 
-Runs everything twice: on asyncio's own event loop and on uvloop, which is
-what the backend uses.
+Uses asyncio's own event loop, like the backend (see the end of main.py).
 """
 
 import asyncio
 import json
 import os
 import struct
-import subprocess
 import sys
 from pathlib import Path
 
@@ -293,6 +291,25 @@ async def checks(phones: list[Phone]) -> None:
         await check_echo(tunnels[2], phones[2])
         print("ok   a pulled cable ends waiting reads; other phones keep working")
 
+        # Gone in the middle of sending: the interface must not stay behind.
+        lost = Phone("lost", "fd00:99:aa")
+        await lost.start()
+        interfaces = len(nrt.stack.interfaces.values())
+        ctx = nrt.open_tunnel(Service(lost))
+        reader, writer = await dial(await ctx.__aenter__())
+        await reader.readline()
+        lost.pull_cable()
+        for _ in range(20):
+            writer.write(b"x" * 1000)
+            await asyncio.sleep(0.01)
+        try:
+            await ctx.__aexit__(None, None, None)
+        except Exception as e:
+            print(f"     closing raised {type(e).__name__}")
+        writer.close()
+        assert len(nrt.stack.interfaces.values()) == interfaces
+        print("ok   a phone that vanishes while sending leaves no interface behind")
+
         # Reconnect repeatedly.
         for _ in range(20):
             async with nrt.open_tunnel(Service(phones[0])) as t:
@@ -324,12 +341,5 @@ async def checks(phones: list[Phone]) -> None:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["phone"]:
         asyncio.run(phone_main(*sys.argv[2:4]))
-    elif sys.argv[1:2] == ["uvloop"]:
-        import uvloop
-        uvloop.run(main())
-    elif sys.argv[1:2] == ["asyncio"]:
-        asyncio.run(main())
     else:
-        for loop in ("asyncio", "uvloop"):
-            print(f"-- {loop}", flush=True)
-            subprocess.run([sys.executable, __file__, loop], check=True)
+        asyncio.run(main())

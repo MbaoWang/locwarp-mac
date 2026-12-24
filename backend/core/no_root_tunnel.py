@@ -140,41 +140,48 @@ async def open_tunnel(service):
     Yields:
         The ``TunnelResult``. Connect to it with :func:`make_rsd`.
     """
-    async with service.start_tcp_tunnel() as result:
-        if not ENABLED:
+    if not ENABLED:
+        async with service.start_tcp_tunnel() as result:
             yield result
-            return
-        tun = result.client.tun
-        tun.set_peer(result.address)
-        plane = _us.UserspaceDialPlane(tun, result.address)
-        closing = False
+        return
+    tun = None
+    try:
+        async with service.start_tcp_tunnel() as result:
+            tun = result.client.tun
+            tun.set_peer(result.address)
+            plane = _us.UserspaceDialPlane(tun, result.address)
+            closing = False
 
-        async def _close_when_transport_dies() -> None:
-            # Nothing else notices a pulled cable: the relays' other end is
-            # this process, so reads on them would wait forever.
-            await result.client.wait_closed()
-            if closing:
-                # wait_closed() swallows the cancellation from below.
-                return
-            # Info: a normal stop can end the transport first, too.
-            logger.info("Tunnel transport to %s closed", result.address)
-            await plane.__aexit__(None, None, None)
-
-        watcher = asyncio.create_task(_close_when_transport_dies())
-        _planes[result.address] = plane
-        try:
-            yield result
-        finally:
-            closing = True
-            if _planes.get(result.address) is plane:
-                del _planes[result.address]
-            # Before the watcher: cancelling it also ends the tunnel's read
-            # task, and closing the plane still has goodbyes to send.
-            try:
+            async def _close_when_transport_dies() -> None:
+                # Nothing else notices a pulled cable: the relays' other end is
+                # this process, so reads on them would wait forever.
+                await result.client.wait_closed()
+                if closing:
+                    # wait_closed() swallows the cancellation from below.
+                    return
+                logger.info("Tunnel transport to %s closed", result.address)
                 await plane.__aexit__(None, None, None)
+
+            watcher = asyncio.create_task(_close_when_transport_dies())
+            _planes[result.address] = plane
+            try:
+                yield result
             finally:
-                watcher.cancel()
-                await asyncio.wait({watcher})
+                closing = True
+                if _planes.get(result.address) is plane:
+                    del _planes[result.address]
+                # Before the watcher: cancelling it also ends the tunnel's read
+                # task, and closing the plane still has goodbyes to send.
+                try:
+                    await plane.__aexit__(None, None, None)
+                finally:
+                    watcher.cancel()
+                    await asyncio.wait({watcher})
+    finally:
+        # Normally done already. pymobiledevice3 skips it when its own tasks
+        # ended with an error, and the interface would stay in the stack.
+        if tun is not None:
+            await tun.close()
 
 
 def make_rsd(address: str, port: int) -> RemoteServiceDiscoveryService:

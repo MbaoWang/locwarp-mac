@@ -945,5 +945,8 @@ if __name__ == "__main__":
     _wait_for_free_port()
     # The timeout matters where quitting is a SIGTERM: without one uvicorn
     # waits for the UI's open connections before it shuts down.
-    uvicorn.run("main:app", host=API_HOST, port=API_PORT, reload=False, access_log=True,
+    # asyncio's own loop is what "auto" picks on Windows. Elsewhere it picks
+    # uvloop, which raises RuntimeError instead of OSError for a connection
+    # that is gone, and that slips past the reconnect code.
+    uvicorn.run("main:app", host=API_HOST, port=API_PORT, reload=False, access_log=True, loop="asyncio",
                 timeout_graceful_shutdown=None if sys.platform == "win32" else 2)
