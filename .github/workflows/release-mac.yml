@@ -1,0 +1,41 @@
+# Publishes the DMG of a finished "Build macOS DMG" run as a GitHub release.
+# To publish: put the run's number and the version in
+# .github/mac-release/release.json, update notes.md, and push.
+#
+# The tag has to be "v" and the version in frontend/package.json. The app
+# compares the two to tell whether there is an update.
+name: Publish macOS release
+
+on:
+  push:
+    paths:
+      - .github/mac-release/release.json
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish
+        run: |
+          set -euo pipefail
+          tag=$(jq -er .tag .github/mac-release/release.json)
+          run=$(jq -er .run .github/mac-release/release.json)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is published already"; exit 0
+          fi
+          read -r name result commit < <(gh run view "$run" --json workflowName,conclusion,headSha \
+            --jq '[(.workflowName | gsub(" "; "_")), .conclusion, .headSha] | join(" ")')
+          echo "$name $result $commit"
+          [ "$name" = Build_macOS_DMG ] && [ "$result" = success ]
+          gh run download "$run" -n LocWarp-mac -D dmg
+          ls -l dmg
+          [ -f "dmg/LocWarp-${tag#v}-mac-arm64.dmg" ]
+          gh release create "$tag" dmg/*.dmg --target "$commit" \
+            --title "LocWarp for Mac ${tag#v}" --notes-file .github/mac-release/notes.md
