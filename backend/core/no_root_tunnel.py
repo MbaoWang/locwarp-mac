@@ -153,7 +153,8 @@ async def open_tunnel(service):
             if closing:
                 # wait_closed() swallows the cancellation from below.
                 return
-            logger.warning("Tunnel transport to %s closed", result.address)
+            # Info: a normal stop can end the transport first, too.
+            logger.info("Tunnel transport to %s closed", result.address)
             await plane.__aexit__(None, None, None)
 
         watcher = asyncio.create_task(_close_when_transport_dies())
