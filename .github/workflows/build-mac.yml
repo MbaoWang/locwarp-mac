@@ -1,5 +1,5 @@
-# Builds the macOS DMGs and checks that the packaged app starts.
-# Download them from the run's page, under Artifacts.
+# Builds the macOS DMG (Apple silicon) and checks that the packaged app starts.
+# Download it from the run's page, under Artifacts.
 name: Build macOS DMG
 
 on:
@@ -22,13 +22,7 @@ concurrency:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: apple-silicon, runner: macos-26 }
-          - { name: intel, runner: macos-15-intel }
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -53,11 +47,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: check-${{ matrix.name }}
+          name: check-output
           path: check-output
       - uses: actions/upload-artifact@v4
         with:
-          name: LocWarp-mac-${{ matrix.name }}
+          name: LocWarp-mac
           path: frontend/release/*.dmg
           compression-level: 0
           if-no-files-found: error

@@ -86,7 +86,7 @@ The Windows 10 / 11 (64-bit) installer is below; for a Mac see [Mac](#mac). It c
 
 Ported in [MbaoWang/locwarp-mac](https://github.com/MbaoWang/locwarp-mac) and built by GitHub Actions. It needs no administrator rights and no iTunes.
 
-1. On [Actions](https://github.com/MbaoWang/locwarp-mac/actions/workflows/build-mac.yml), open the latest successful run and download from Artifacts at the bottom (requires a GitHub login): `LocWarp-mac-apple-silicon` for M-series Macs, `LocWarp-mac-intel` for Intel.
+1. On [Actions](https://github.com/MbaoWang/locwarp-mac/actions/workflows/build-mac.yml), open the latest successful run and download `LocWarp-mac` from Artifacts at the bottom (requires a GitHub login). It runs on Macs with an M-series chip only.
 2. Unzip, open the DMG and drag LocWarp into Applications.
 3. The app has no Apple developer signature, so macOS blocks the first launch. Run this once in Terminal (again after each new version):
 

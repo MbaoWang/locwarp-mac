@@ -86,7 +86,7 @@ Windows 10 / 11(64 位元)安裝檔如下,Mac 請看[Mac 版](#mac-版)。安裝
 
 由 [MbaoWang/locwarp-mac](https://github.com/MbaoWang/locwarp-mac) 移植,用 GitHub Actions 自動打包。不需要系統管理員權限,也不用裝 iTunes。
 
-1. 到 [Actions](https://github.com/MbaoWang/locwarp-mac/actions/workflows/build-mac.yml) 點最新一筆成功的紀錄,在頁面下方 Artifacts 下載(需登入 GitHub):M 系列晶片選 `LocWarp-mac-apple-silicon`,Intel 選 `LocWarp-mac-intel`。
+1. 到 [Actions](https://github.com/MbaoWang/locwarp-mac/actions/workflows/build-mac.yml) 點最新一筆成功的紀錄,在頁面下方 Artifacts 下載 `LocWarp-mac`(需登入 GitHub)。只支援 M 系列晶片的 Mac。
 2. 解壓縮後打開 DMG,把 LocWarp 拖進「應用程式」。
 3. App 沒有 Apple 開發者簽章,第一次開啟會被 macOS 擋下。在「終端機」執行一次下面這行即可(每次換新版都要再做一次):
 
