@@ -810,10 +810,13 @@ async def _tear_down_tunnel(udid: str, *, caller: str) -> None:
 async def stop_all_tunnels() -> None:
     """Stop every WiFi tunnel and its watchdog. For the backend's shutdown."""
     async with _tunnels_lock:
-        await asyncio.gather(*(
-            _tear_down_tunnel(udid, caller="shutdown")
-            for udid in {*_tunnels, *_tunnel_watchdogs}
-        ))
+        watchdogs, runners = [*_tunnel_watchdogs.values()], [*_tunnels.values()]
+        _tunnel_watchdogs.clear()
+        _tunnels.clear()
+    # First, or they would restart what is being stopped.
+    for watchdog in watchdogs:
+        watchdog.cancel()
+    await asyncio.gather(*watchdogs, *(r.stop() for r in runners), return_exceptions=True)
 
 
 # Restart backoff sequence (seconds). Three attempts cover most WiFi blips

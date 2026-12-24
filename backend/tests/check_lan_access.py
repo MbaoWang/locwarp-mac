@@ -35,9 +35,9 @@ DESKTOP_ONLY = [
 ]
 
 
-async def websocket_status(url: str) -> int:
+async def websocket_status(url: str, **kw) -> int:
     try:
-        async with websockets.connect(url, proxy=None):
+        async with websockets.connect(url, proxy=None, **kw):
             return 101
     except websockets.InvalidStatus as e:
         return e.response.status_code
@@ -70,7 +70,8 @@ async def main() -> None:
             assert got == 403 or (".." in path or "%2e" in path) and got in (401, 404), (method, path, got)
         assert await websocket_status(f"ws://{lan_ip}:{port}/ws/status") == 403
         # What a request claims about its origin does not count.
-        spoof = {"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1", "Host": "localhost"}
+        spoof = {"X-Forwarded-For": "127.0.0.1", "X-Real-IP": "127.0.0.1", "Host": "localhost",
+                 "Origin": "app://locwarp"}
         assert await status(lan_ip, "GET", "/api/device/list", headers=spoof) == 403
         print("ok   other computers get 403 for the desktop API, docs and WebSocket")
 
@@ -85,7 +86,35 @@ async def main() -> None:
         r = await http.post(f"http://{lan_ip}:{port}/api/phone/auth", json={"pin": phone_control._auth.pin})
         headers = {"X-LocWarp-Token": r.json()["token"]}
         assert await status(lan_ip, "GET", "/api/phone/bookmarks", headers=headers) == 200
+        here = f"http://{lan_ip}:{port}"
+        assert await status(lan_ip, "GET", "/api/phone/bookmarks", headers={**headers, "Origin": here}) == 200
+        assert await status(lan_ip, "GET", "/phone", headers={"Host": f"my-mac.local:{port}"}) == 200
         print("ok   a phone gets the page, needs the PIN, and works with it")
+
+        async def local(path: str, method: str = "GET", **headers) -> int:
+            return await status("127.0.0.1", method, path, headers=headers)
+
+        ws = f"ws://127.0.0.1:{port}/ws/status"
+        for origin in ("app://locwarp", f"http://127.0.0.1:{port}"):
+            assert await local("/api/bookmarks", Origin=origin) == 200, origin
+            assert await websocket_status(ws, origin=origin) == 101, origin
+        extension = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+        assert await local("/api/pipi/status", Origin=extension) == 200
+        assert await local("/api/bookmarks", Origin=extension) == 403
+        print("ok   LocWarp's window and the cookie extension are let in")
+
+        # "null" is also what a sandboxed frame on any website sends.
+        for origin in ("https://evil.example", "null", "file://", "http://localhost:3000",
+                       f"https://127.0.0.1:{port}", f"http://127.0.0.1:{port}.evil.example",
+                       "app://locwarp.evil.example", ""):
+            for path in ("/api/bookmarks", "/api/phone/info", "/api/pipi/status"):
+                assert await local(path, Origin=origin) == 403, (origin, path)
+            assert await local("/api/location/restore", "POST", Origin=origin) == 403, origin
+            assert await websocket_status(ws, origin=origin) == 403, origin
+        for host in ("evil.example", f"evil.example:{port}", "127.0.0.1.evil.example", "localhost.evil.example",
+                     "evil.example@127.0.0.1", "", "[", "2130706433"):
+            assert await local("/api/phone/info", Host=host) in (400, 403), host
+        print("ok   websites are not, by address or by name")
     server.should_exit = True
     await task
 

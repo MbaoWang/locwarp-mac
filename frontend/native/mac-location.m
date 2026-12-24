@@ -101,7 +101,7 @@ typedef void (^LWDone)(NSDictionary *result);
 }
 
 - (void)failWithCode:(NSString *)code message:(NSString *)message {
-  [self finish:@{ @"code": code, @"message": message }];
+  [self finish:@{ @"code": code, @"message": message ?: @"" }];
 }
 
 - (void)finish:(NSDictionary *)result {
@@ -191,11 +191,11 @@ static napi_value Locate(napi_env env, napi_callback_info info) {
     if (locator == nil) locator = [[LWLocator alloc] init];
     [locator locateWithPromptSeconds:promptSeconds done:^(NSDictionary *result) {
       void *data = (__bridge_retained void *)result;
-      if (napi_call_threadsafe_function(settle, data, napi_tsfn_nonblocking) == napi_ok) {
-        napi_release_threadsafe_function(settle, napi_tsfn_release);
-      } else {
-        CFRelease(data);  // Node is shutting down.
-      }
+      napi_status status = napi_call_threadsafe_function(settle, data, napi_tsfn_nonblocking);
+      if (status != napi_ok) CFRelease(data);  // Settle() will not get it.
+      // napi_closing (Node is shutting down) has released it already, and it
+      // may be gone: the N-API documentation rules out any further use.
+      if (status != napi_closing) napi_release_threadsafe_function(settle, napi_tsfn_release);
     }];
   });
   return promise;

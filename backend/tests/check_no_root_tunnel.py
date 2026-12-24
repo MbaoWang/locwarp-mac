@@ -247,6 +247,20 @@ async def check_runner_and_device_manager(phones: list[Phone]) -> None:
     assert Proxy.closed >= len(delays) - 1  # The first may not have begun.
     print("ok   a cancelled USB connection leaves nothing open")
 
+    # Cancelled again while it is still cleaning up.
+    for gap in (0, 0.001, 0.005, 0.02):
+        before = Proxy.closed
+        task = asyncio.create_task(dm._connect_tunnel("phone1", None, "26.0"))
+        await asyncio.sleep(0.5)
+        task.cancel()
+        await asyncio.sleep(gap)
+        task.cancel()
+        await asyncio.wait({task})
+        await asyncio.wait(device_manager._cleanups or {task}, timeout=3)
+        assert task.cancelled() and Proxy.closed == before + 1, (gap, task, Proxy.closed - before)
+        assert not nrt._planes and not nrt.stack.interfaces.values(), gap
+    print("ok   nor does one that is cancelled twice")
+
 
 async def checks(phones: list[Phone]) -> None:
     async with asyncio.timeout(90):

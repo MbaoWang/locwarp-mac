@@ -69,6 +69,14 @@ code() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$1"; }
 [ "$(code "http://$LAN:8777/api/device/list")" = 403 ] || fail "desktop API is open to the LAN"
 echo "ok   over the LAN only the phone page answers"
 
+# The app's own window must not be among the strangers lan_guard.py refuses.
+grep -q "WebSocket client connected" ~/.locwarp/logs/backend.log || fail "the window has no WebSocket"
+window_got() { grep -aE "127\.0\.0\.1:[0-9]+ - \"[A-Z]+ /api/.*\" $1" check-output/app.log; }
+window_got 200 >/dev/null || fail "the window's requests are not in the log"
+window_got 403 && fail "the window was refused"
+[ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'Origin: null' "$URL/api/bookmarks")" = 403 ] || fail "a website gets in"
+echo "ok   the window is let in, a website is not"
+
 # 定位電腦 as the phone asks for it: backend -> app -> Location Services.
 # Nobody answers the permission prompt here, so running out of time (then the
 # IP address is used) or a refusal both show that the whole chain works.

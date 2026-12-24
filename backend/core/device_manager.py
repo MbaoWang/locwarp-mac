@@ -112,6 +112,25 @@ class _ActiveConnection:
     usbmux_lockdown: object = None  # Original lockdown client (for legacy fallback on iOS 17+)
 
 
+# asyncio itself does not keep running tasks alive.
+_cleanups: set[asyncio.Task] = set()
+
+
+async def _close_all(*closers) -> None:
+    """Await each closer that is not None, in order, whatever they raise.
+
+    That includes CancelledError: a closer that waits for a task of its own
+    which the cancelled connection took down raises it too.
+    """
+    for close in closers:
+        if close is None:
+            continue
+        try:
+            await close()
+        except (Exception, asyncio.CancelledError):
+            logger.debug("Cleaning up a failed connection raised", exc_info=True)
+
+
 class DeviceManager:
     """
     Manages the full lifecycle of iOS device connections.
@@ -330,16 +349,16 @@ class DeviceManager:
             )
         except BaseException as exc:
             # Cancelled counts too: nothing else holds what was opened so far.
-            for close in (
+            # In a task of its own, so that a second cancellation does not stop
+            # it half way.
+            cleanup = asyncio.create_task(_close_all(
                 rsd and rsd.close,
                 tunnel_ctx and (lambda: tunnel_ctx.__aexit__(None, None, None)),
                 proxy and proxy.close,
-            ):
-                if close:
-                    try:
-                        await close()
-                    except Exception:
-                        logger.debug("Cleaning up a failed connection raised", exc_info=True)
+            ))
+            _cleanups.add(cleanup)
+            cleanup.add_done_callback(_cleanups.discard)
+            await asyncio.shield(cleanup)
             if not isinstance(exc, Exception):
                 raise
             logger.exception(

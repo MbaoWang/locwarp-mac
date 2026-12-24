@@ -348,6 +348,7 @@ Menu.setApplicationMenu(process.platform === 'darwin'
 
 let mainWindow
 let backendProc = null
+let quitting = false
 
 function resolveBackendExe() {
   // In a packaged build, extraResources places files under process.resourcesPath
@@ -452,6 +453,7 @@ async function startBackend() {
     return
   }
   const locationEnv = process.platform === 'darwin' ? await startLocationServer() : null
+  if (quitting) return
   console.log('[electron] spawning backend:', exe)
   try {
     backendProc = spawn(exe, [], {
@@ -538,6 +540,12 @@ async function createWindow() {
           details.requestHeaders['User-Agent'] =
             'LocWarp/0.1.49 (+https://github.com/keezxc1223/locwarp)'
           details.requestHeaders['Referer'] = 'https://github.com/keezxc1223/locwarp'
+        }
+        // Outside Windows the backend only answers LocWarp's own window. This
+        // page's Origin is "null", which any website can send as well, so say
+        // who is asking (backend/api/lan_guard.py).
+        if (process.platform !== 'win32' && app.isPackaged && u.host === '127.0.0.1:8777') {
+          details.requestHeaders['Origin'] = 'app://locwarp'
         }
       } catch {}
       cb({ requestHeaders: details.requestHeaders })
@@ -703,5 +711,8 @@ app.on('window-all-closed', () => {
   stopBackend()
   app.quit()
 })
-app.on('before-quit', stopBackend)
+app.on('before-quit', () => {
+  quitting = true
+  stopBackend()
+})
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })
