@@ -36,11 +36,6 @@ jobs:
       - name: Build
         run: ./build-mac.sh
 
-      - name: Check the no-root tunnel against simulated phones
-        run: |
-          test "$(id -u)" != 0
-          build-py/venv/bin/python backend/tests/check_no_root_tunnel.py
-
       - name: Check that other computers only reach the phone page
         run: build-py/venv/bin/python backend/tests/check_lan_access.py
 
@@ -58,3 +53,10 @@ jobs:
           path: frontend/release/*.dmg
           compression-level: 0
           if-no-files-found: error
+
+      # Last, so that a DMG that passed the checks above can be downloaded even
+      # when this one fails.
+      - name: Check the no-root tunnel against simulated phones
+        run: |
+          test "$(id -u)" != 0
+          build-py/venv/bin/python backend/tests/check_no_root_tunnel.py

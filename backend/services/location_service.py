@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import struct
+import time
 from abc import ABC, abstractmethod
 from typing import Awaitable, Callable
 
@@ -197,11 +198,13 @@ class DvtLocationService(LocationService):
 
     async def set(self, lat: float, lng: float) -> None:
         """Simulate the device location using the DVT instrument channel."""
+        started = time.monotonic()
         try:
             sim = await self._ensure_instrument()
             await sim.set(lat, lng)
             self._active = True
-            logger.info("DVT location set to (%.6f, %.6f)", lat, lng)
+            logger.info("DVT location set to (%.6f, %.6f) in %.0f ms",
+                        lat, lng, (time.monotonic() - started) * 1000)
         except (ConnectionTerminatedError, OSError, EOFError, BrokenPipeError,
                 ConnectionResetError, asyncio.TimeoutError) as exc:
             logger.warning("DVT channel dropped (%s: %s); reconnecting and retrying",
@@ -210,7 +213,8 @@ class DvtLocationService(LocationService):
             sim = await self._ensure_instrument()
             await sim.set(lat, lng)
             self._active = True
-            logger.info("DVT location set to (%.6f, %.6f) after reconnect", lat, lng)
+            logger.info("DVT location set to (%.6f, %.6f) after reconnect, in %.0f ms",
+                        lat, lng, (time.monotonic() - started) * 1000)
         except Exception:
             logger.exception("Failed to set DVT simulated location")
             raise
