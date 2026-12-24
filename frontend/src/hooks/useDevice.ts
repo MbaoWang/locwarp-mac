@@ -109,7 +109,7 @@ export function useDevice(subscribe?: WsSubscribe) {
   const [wifiScanning, setWifiScanning] = useState(false)
   const [wifiDevices, setWifiDevices] = useState<WifiScanResult[]>([])
 
-  const scan = useCallback(async () => {
+  const scan = useCallback(async (connectSingle = true) => {
     setScanning(true)
     try {
       const result = await listDevices()
@@ -118,7 +118,7 @@ export function useDevice(subscribe?: WsSubscribe) {
       const active = list.find((d) => d.is_connected) ?? null
       if (active) {
         setConnectedDevice(active)
-      } else if (list.length === 1) {
+      } else if (connectSingle && list.length === 1) {
         // Auto-connect when exactly one device is found
         try {
           await connectDevice(list[0].udid)

@@ -11,6 +11,9 @@ import L from 'leaflet';
 
 /** Events closer together than this belong to the same gesture. */
 const GESTURE_GAP_MS = 180;
+/** An animation takes 250 ms. One whose end was never reported must not block
+ *  the wheel for good. */
+const ANIMATION_MAX_MS = 1000;
 /** Scrolling, in pixels, for each further level of the same gesture. */
 const SCROLL_PX_PER_LEVEL = 300;
 /** A trackpad pinch arrives as ctrl+wheel, with much smaller numbers. */
@@ -24,15 +27,26 @@ export function installMacWheelZoom(map: L.Map): void {
 
   // Leaflet ignores a zoom while the previous one is still being animated.
   // Scrolling meanwhile adds up; a new gesture gets its level afterwards.
-  let animating = false;
-  let next: (() => void) | undefined;
-  map.on('zoomstart', () => { animating = true; });
+  let animatingSince = -Infinity;
+  let queued = 0;
+  let at = L.point(0, 0);
+
+  const zoomQueued = () => {
+    const levels = queued;
+    queued = 0;
+    const zoom = Math.min(map.getMaxZoom(), Math.max(map.getMinZoom(), map.getZoom() + levels));
+    if (zoom === map.getZoom()) return;
+    map.stop();
+    map.setZoomAround(at, zoom);
+  };
+
+  map.on('zoomstart', () => { animatingSince = performance.now(); });
   map.on('zoomend', () => {
-    animating = false;
+    animatingSince = -Infinity;
     // Not from inside the event: Leaflet has more to do after it.
-    if (next) setTimeout(() => { const zoom = next; next = undefined; zoom?.(); }, 0);
+    if (queued) setTimeout(zoomQueued, 0);
   });
-  map.on('unload', () => { next = undefined; });
+  map.on('unload', () => { queued = 0; });
 
   L.DomEvent.on(map.getContainer(), 'wheel', (event) => {
     const e = event as WheelEvent;
@@ -52,18 +66,12 @@ export function installMacWheelZoom(map: L.Map): void {
     const enough = pinching
       ? distance >= PINCH_PX_PER_LEVEL
       : newGesture || distance >= SCROLL_PX_PER_LEVEL;
+    const animating = now - animatingSince < ANIMATION_MAX_MS;
     if (!enough || (animating && !newGesture)) return;
 
     distance = 0;
-    const at = map.mouseEventToContainerPoint(e);
-    const towards = -direction;
-    const zoomOneLevel = () => {
-      const zoom = Math.min(map.getMaxZoom(), Math.max(map.getMinZoom(), map.getZoom() + towards));
-      if (zoom === map.getZoom()) return;
-      map.stop();
-      map.setZoomAround(at, zoom);
-    };
-    if (animating) next = zoomOneLevel;
-    else zoomOneLevel();
+    at = map.mouseEventToContainerPoint(e);
+    queued -= direction;
+    if (!animating) zoomQueued();
   });
 }

@@ -13,7 +13,9 @@ import asyncio
 import logging
 import time
 
+from core.macos_sleep import SleepClock, StayAwake
 from core.no_root_tunnel import is_tunnel_open
+from models.schemas import SimulationState
 from services.location_service import DeviceLostError
 
 logger = logging.getLogger(__name__)
@@ -21,30 +23,71 @@ logger = logging.getLogger(__name__)
 RETRY_FIRST = 5.0
 RETRY_MAX = 20.0
 
+MOVING = frozenset({
+    SimulationState.NAVIGATING, SimulationState.LOOPING, SimulationState.MULTI_STOP,
+    SimulationState.RANDOM_WALK, SimulationState.FLOWER, SimulationState.JOYSTICK,
+})
+
 
 class WifiWatch:
     def __init__(self, state) -> None:
         self._state = state
-        # Phones that were connected over WiFi since the start.
-        self._known: set[str] = set()
+        # Phones that were connected since the start, and the one before that.
+        self._known: set[str] = {state.last_udid} if state.last_udid else set()
         # Failed attempts: UDID -> (not before, delay after the next failure).
         self._retry: dict[str, tuple[float, float]] = {}
 
     async def run(self, poll: float = 2.0) -> None:
+        clock, awake = SleepClock(), StayAwake()
+        try:
+            await self._watch(poll, clock, awake)
+        finally:
+            awake.set(False)
+
+    async def _watch(self, poll: float, clock: SleepClock, awake: StayAwake) -> None:
         while True:
             await asyncio.sleep(poll)
             try:
+                awake.set(any(e.state in MOVING for e in self._state.simulation_engines.values()))
+                slept = clock.slept()
+                if slept > 5:
+                    logger.info("The Mac slept for %.0f s, checking the connections", slept)
+                    self._retry.clear()
+                    await self._drop_connections_lost_asleep()
                 await self._drop_dead_connections()
                 await self._connect_waiting_phones()
             except Exception:
                 logger.debug("WiFi watch iteration failed", exc_info=True)
 
+    async def _drop_connections_lost_asleep(self) -> None:
+        """After a sleep a connection can look open for minutes although the
+        phone gave it up long ago. Ask each one, USB too, for an answer."""
+        from api.location import _handle_device_lost
+
+        async def check(udid: str) -> None:
+            engine = self._state.simulation_engines.get(udid)
+            position = engine and engine.current_position
+            try:
+                if position:
+                    await asyncio.wait_for(
+                        engine.location_service.set(position.lat, position.lng), timeout=6)
+                    return
+            except Exception as e:
+                logger.info("%s did not answer after the sleep: %r", udid, e)
+            await _handle_device_lost(DeviceLostError(
+                "Connection lost while the Mac slept", reason=DeviceLostError.REASON_TUNNEL_DEAD), udid)
+
+        await asyncio.gather(*(
+            check(udid) for udid, conn in self._state.device_manager._connections.items()
+            if conn.tunnel_proxy is not None
+        ))
+
     async def _drop_dead_connections(self) -> None:
         from api.location import _handle_device_lost
         for udid, conn in list(self._state.device_manager._connections.items()):
+            self._known.add(udid)
             if conn.connection_type != "Network":
                 continue
-            self._known.add(udid)
             # tunnel_proxy: opened through macOS. A WiFi tunnel of our own has
             # a watchdog in api/device.py.
             if conn.tunnel_proxy is None or is_tunnel_open(conn.rsd.service.address[0]):

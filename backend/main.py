@@ -100,6 +100,9 @@ class AppState:
         # Phones the user disconnected while they were on WiFi; core/macos_wifi.py
         # leaves those alone until they are connected by hand.
         self.wifi_left_by_user: set[str] = set()
+        # The phone last in use, kept between launches. Only used on macOS,
+        # where any paired phone or tablet at home may be on WiFi at the start.
+        self.last_udid: str | None = None
         # Mushroom map overlay (pipimushroom.com): the Cookie header from the
         # user's own logged-in browser. Never returned to the frontend.
         self._pipi_cookie: str = ""
@@ -146,6 +149,9 @@ class AppState:
             ka = data.get("wifi_keepalive_enabled")
             if isinstance(ka, bool):
                 self._wifi_keepalive_enabled = ka
+            lu = data.get("last_udid")
+            if isinstance(lu, str) and lu:
+                self.last_udid = lu
             pc = data.get("pipi_cookie")
             if isinstance(pc, str) and pc:
                 self._pipi_cookie = pc
@@ -168,6 +174,7 @@ class AppState:
             "google_geocode_key": self._google_geocode_key,
             "arcgis_geocode_key": self._arcgis_geocode_key,
             "wifi_keepalive_enabled": self._wifi_keepalive_enabled,
+            "last_udid": self.last_udid,
             "pipi_cookie": self._pipi_cookie,
             "pipi_cookie_source": self._pipi_cookie_source,
             "pipi_cookie_updated_at": self._pipi_cookie_updated_at,
@@ -246,6 +253,9 @@ class AppState:
         # the map view away from the first device.
         if self._primary_udid is None:
             self._primary_udid = udid
+        if sys.platform == "darwin" and self._primary_udid == udid != self.last_udid:
+            self.last_udid = udid
+            self.save_settings()
 
         # DO NOT push any initial location to the device on connect. The
         # engine's current_position stays None until the user explicitly
@@ -788,6 +798,18 @@ async def _ensure_firewall_for_mdns():
         logger.warning("Firewall check for WiFi discovery failed", exc_info=True)
 
 
+def _startup_device(devices: list, last_udid: str | None):
+    """Which of the devices found at the start to connect; None to connect none."""
+    if sys.platform != "darwin":
+        return devices[0] if devices else None
+    # On a Mac the list has every paired device at home that is awake. Taking
+    # the first could mean the tablet while the phone is asleep, so wait for
+    # the phone (core/macos_wifi.py) unless something was plugged in.
+    last = [d for d in devices if d.udid == last_udid]
+    plugged_in = [d for d in devices if d.connection_type == "USB"]
+    return next(iter(last or plugged_in or ([] if last_udid else devices)), None)
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     import asyncio
@@ -796,12 +818,14 @@ async def lifespan(application: FastAPI):
     logger.info("LocWarp starting — scanning for devices…")
     try:
         devices = await app_state.device_manager.discover_devices()
-        if devices:
-            target = devices[0]
+        target = _startup_device(devices, app_state.last_udid)
+        if target is not None:
             logger.info("Found device %s (%s), auto-connecting…", target.name, target.udid)
             await app_state.device_manager.connect(target.udid)
             await app_state.create_engine_for_device(target.udid)
             logger.info("Auto-connected to %s", target.udid)
+        elif devices:
+            logger.info("The phone last in use is not there yet, waiting for it")
         else:
             logger.info("No iOS devices found on startup")
     except Exception:

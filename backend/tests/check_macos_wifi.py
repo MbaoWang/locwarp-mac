@@ -6,9 +6,11 @@ Phones and connections are made up, everything around them is the real code.
 """
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import main as backend  # noqa: E402
 from api import device  # noqa: E402
-from core import macos_wifi, no_root_tunnel  # noqa: E402
-from models.schemas import DeviceInfo  # noqa: E402
+from core import macos_sleep, macos_wifi, no_root_tunnel  # noqa: E402
+from models.schemas import DeviceInfo, SimulationState  # noqa: E402
 from pymobiledevice3 import usbmux  # noqa: E402
 
 PHONE, TABLET = "00008150-000A00000000001C", "00008150-000A00000000002C"
@@ -30,7 +32,12 @@ connects: list[str] = []
 
 
 class Location:
-    async def set(self, lat, lng): ...
+    answers = True
+
+    async def set(self, lat, lng):
+        if not self.answers:
+            await asyncio.sleep(60)
+
     async def clear(self): ...
 
 
@@ -120,12 +127,93 @@ async def main() -> None:
     assert await settle() == [PHONE]
     print("ok   USB is left to its own watchdog, and WiFi takes over when it is unplugged")
 
-    dm._connections.clear(), state.simulation_engines.clear(), visible.clear()
-    task.cancel()
-    asyncio.create_task(macos_wifi.WifiWatch(state).run(poll=0.01))
+    def restart(last_udid: str | None) -> None:
+        nonlocal task
+        task.cancel()
+        dm._connections.clear(), state.simulation_engines.clear(), visible.clear()
+        state._primary_udid, state.last_udid = None, last_udid
+        task = asyncio.create_task(macos_wifi.WifiWatch(state).run(poll=0.01))
+
+    restart(None)
     visible.update({PHONE: "Network", TABLET: "Network"})
     assert await settle() == []
     print("ok   with two unknown devices it does not guess")
+
+    restart(None)
+    visible[PHONE] = "USB"
+    await connect(PHONE)
+    await settle()
+    await disconnect(PHONE)
+    visible.update({PHONE: "Network", TABLET: "Network"})
+    assert await settle() == [PHONE]
+    print("ok   a phone used over USB counts as known")
+
+    restart(PHONE)
+    visible[TABLET] = "Network"
+    assert await settle() == []
+    visible[PHONE] = "Network"
+    assert await settle() == [PHONE]
+    print("ok   after a restart it waits for the phone last in use")
+
+    restart(PHONE)
+    visible[PHONE] = "Network"
+    await settle()
+    engine, old = state.simulation_engines[PHONE], dm._connections[PHONE]
+    await engine.teleport(25.0, 121.5)
+    napped = 0.0
+    macos_sleep.time = SimpleNamespace(time=lambda: time.time() + napped, monotonic=time.monotonic)
+    napped = 600
+    assert await settle() == [] and dm._connections[PHONE] is old
+    print("ok   a connection that survived the Mac's sleep is kept")
+    old.location_service.answers = False
+    real_wait_for = asyncio.wait_for
+    asyncio.wait_for = lambda aw, timeout: real_wait_for(aw, min(timeout, 0.05))
+    napped = 1200
+    await settle()
+    asyncio.wait_for = real_wait_for
+    assert dm._connections[PHONE] is not old
+    print("ok   one that did not is replaced, although it looks open")
+
+    commands = []
+
+    class Popen:
+        def __init__(self, command): commands.append(command), setattr(self, "ended", None)
+        def poll(self): return self.ended
+        def terminate(self): self.ended = 0
+        def wait(self): commands.append("ended")
+
+    macos_sleep.subprocess = SimpleNamespace(Popen=Popen)
+    engine = state.simulation_engines[PHONE]
+    engine.state = SimulationState.LOOPING
+    await settle()
+    assert len(commands) == 1 and commands[0][:2] == ["/usr/bin/caffeinate", "-i"], commands
+    engine.state = SimulationState.IDLE
+    await settle()
+    assert commands[1:] == ["ended"]
+    print("ok   the Mac is kept awake during a route, and only then")
+
+    phone, tablet = (DeviceInfo(udid=u, name="x", ios_version="27.0", connection_type="Network")
+                     for u in (PHONE, TABLET))
+    plugged = DeviceInfo(udid=TABLET, name="x", ios_version="27.0", connection_type="USB")
+    real_sys = backend.sys
+    pick = backend._startup_device
+    try:
+        backend.sys = SimpleNamespace(platform="darwin")
+        assert pick([tablet, phone], PHONE) is phone
+        assert pick([tablet], PHONE) is None
+        assert pick([plugged], PHONE) is plugged
+        assert pick([tablet, phone], None) is tablet
+        assert pick([], None) is None and pick([], PHONE) is None
+        restart(None)
+        visible[PHONE] = "Network"
+        await settle()
+        saved = json.loads((Path.home() / ".locwarp" / "settings.json").read_text())
+        assert state.last_udid == PHONE == saved["last_udid"]
+        backend.sys = SimpleNamespace(platform="win32")
+        assert pick([tablet, phone], PHONE) is tablet and pick([], PHONE) is None
+    finally:
+        backend.sys = real_sys
+    print("ok   the start prefers that phone, takes a plugged in one, and is unchanged on Windows")
 
 
 if __name__ == "__main__":
