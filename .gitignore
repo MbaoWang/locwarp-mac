@@ -44,3 +44,6 @@ S__*.png
 S__*.jpg
 _geoport/
 dist-ext/
+
+# macOS packaging check output
+check-output/

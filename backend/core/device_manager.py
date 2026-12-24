@@ -11,7 +11,8 @@ WiFi requires the device to be paired and on the same local network.
 
 For iOS 17+, a TCP tunnel via CoreDeviceTunnelProxy is established first,
 then a RemoteServiceDiscoveryService (RSD) is created over the tunnel to
-access DVT services.  This requires administrator privileges on Windows.
+access DVT services.  This requires administrator privileges on Windows;
+macOS uses a tunnel that needs none (see core/no_root_tunnel.py).
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from pymobiledevice3.services.simulate_location import DtSimulateLocation
 from pymobiledevice3.usbmux import list_devices
 
 from config import DEVICE_NAMES_FILE
+from core.no_root_tunnel import ENABLED as NO_ROOT_TUNNEL, make_rsd, open_tunnel
 from models.schemas import DeviceInfo
 from services.json_safe import safe_load_json, safe_write_json
 from services.location_service import (
@@ -300,16 +302,18 @@ class DeviceManager:
         """TCP tunnel for iOS 17+ using CoreDeviceTunnelProxy + RSD."""
         logger.debug("Establishing TCP tunnel for %s (iOS %s)", udid, ios_version)
 
+        tunnel_ctx = None
+        tunnel_result = None
         try:
             proxy = await CoreDeviceTunnelProxy.create(lockdown)
-            tunnel_ctx = proxy.start_tcp_tunnel()
+            tunnel_ctx = open_tunnel(proxy)
             tunnel_result = await tunnel_ctx.__aenter__()
 
             logger.info("Tunnel established for %s: %s:%s",
                         udid, tunnel_result.address, tunnel_result.port)
 
             # Create RSD over the tunnel
-            rsd = RemoteServiceDiscoveryService((tunnel_result.address, tunnel_result.port))
+            rsd = make_rsd(tunnel_result.address, tunnel_result.port)
             await rsd.connect()
             logger.info("RSD connected for %s", udid)
 
@@ -324,14 +328,21 @@ class DeviceManager:
             )
         except Exception:
             logger.exception(
-                "TCP tunnel failed for %s (iOS %s). "
-                "Ensure you are running as administrator.",
+                "TCP tunnel failed for %s (iOS %s).%s",
                 udid, ios_version,
+                "" if NO_ROOT_TUNNEL else " Ensure you are running as administrator.",
             )
-            raise RuntimeError(
-                f"無法建立裝置通道 (iOS {ios_version})。"
-                f"請以系統管理員身份執行 LocWarp。"
+            if tunnel_result is not None:
+                # The tunnel came up but the phone did not answer through it.
+                try:
+                    await tunnel_ctx.__aexit__(None, None, None)
+                except Exception:
+                    logger.debug("Closing the failed tunnel raised", exc_info=True)
+            hint = (
+                "請解鎖 iPhone,重新插拔 USB 線後再試一次。" if NO_ROOT_TUNNEL
+                else "請以系統管理員身份執行 LocWarp。"
             )
+            raise RuntimeError(f"無法建立裝置通道 (iOS {ios_version})。{hint}")
 
     # iOS < 17 path removed in v0.1.49 — see UnsupportedIosVersionError.
 
@@ -391,7 +402,7 @@ class DeviceManager:
         # Close tunnel proxy.
         if conn.tunnel_proxy is not None:
             try:
-                conn.tunnel_proxy.close()
+                await conn.tunnel_proxy.close()
             except Exception:
                 logger.exception("Error closing tunnel proxy for %s", udid)
 
@@ -683,7 +694,7 @@ class DeviceManager:
         # TUN interface routes may take a few seconds to become reachable
         # after the tunnel process reports ready, so retry with backoff.
         for attempt in range(1, 11):
-            rsd = RemoteServiceDiscoveryService((rsd_address, rsd_port))
+            rsd = make_rsd(rsd_address, rsd_port)
             try:
                 await rsd.connect()
                 last_exc = None

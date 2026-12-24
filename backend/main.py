@@ -807,6 +807,55 @@ async def lifespan(application: FastAPI):
     logger.info("LocWarp shut down")
 
 
+def _exit_with_parent() -> None:
+    """Stop this process when the app that started it is gone.
+
+    On Windows Electron terminates the backend outright. Elsewhere it only
+    asks (SIGTERM), and a crashed or force-quit app does not even do that; a
+    backend left behind keeps the port, and the next launch cannot start.
+    Packaged build only: in development the parent is a shell.
+    """
+    if sys.platform == "win32" or not getattr(sys, "frozen", False):
+        return
+    import os
+    import signal
+    import threading
+    import time
+    parent = os.getppid()
+
+    def _watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(0.5)
+        # Ask first, so the phones get their real location back.
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(5)
+        os._exit(0)
+
+    threading.Thread(target=_watch, name="parent-watch", daemon=True).start()
+
+
+def _wait_for_free_port(timeout: float = 10.0) -> None:
+    """Let the backend of a just-closed app finish before taking its port.
+
+    Quitting returns at once while the old backend still restores the phones
+    for a moment, so quitting and reopening right away would find the port
+    taken. After the timeout uvicorn reports the conflict itself.
+    """
+    if sys.platform == "win32":
+        return
+    import socket
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind((API_HOST, API_PORT))
+                return
+            except OSError:
+                time.sleep(0.25)
+
+
 # ── FastAPI app ───────────────────────────────────────────
 
 app = FastAPI(title="LocWarp", version="0.1.0", description="iOS Virtual Location Simulator", lifespan=lifespan)
@@ -866,4 +915,9 @@ if __name__ == "__main__":
     uvicorn_access = logging.getLogger("uvicorn.access")
     uvicorn_access.setLevel(logging.INFO)
     uvicorn_access.propagate = True  # route through our basicConfig handlers
-    uvicorn.run("main:app", host=API_HOST, port=API_PORT, reload=False, access_log=True)
+    _exit_with_parent()
+    _wait_for_free_port()
+    # The timeout matters where quitting is a SIGTERM: without one uvicorn
+    # waits for the UI's open connections before it shuts down.
+    uvicorn.run("main:app", host=API_HOST, port=API_PORT, reload=False, access_log=True,
+                timeout_graceful_shutdown=2)

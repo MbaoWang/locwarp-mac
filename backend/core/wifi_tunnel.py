@@ -10,6 +10,8 @@ release it via a stop event.
 import asyncio
 import logging
 
+from core.no_root_tunnel import open_tunnel
+
 logger = logging.getLogger("wifi_tunnel")
 
 
@@ -44,7 +46,7 @@ class TunnelRunner:
             )
             logger.info("RemotePairing connected (identifier=%s)", service.remote_identifier)
 
-            async with service.start_tcp_tunnel() as tunnel:
+            async with open_tunnel(service) as tunnel:
                 self.info = {
                     "rsd_address": tunnel.address,
                     "rsd_port": tunnel.port,

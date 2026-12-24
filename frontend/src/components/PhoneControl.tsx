@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
+import { IS_MAC } from '../utils/platform';
 
 interface PhoneNic {
   ip: string;
@@ -261,7 +262,7 @@ const PhoneControlButton: React.FC<PhoneControlButtonProps> = ({ showToast }) =>
 
                 <div style={{ display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: 1, minWidth: 0 }}>
-                    <button
+                    {!IS_MAC && <button
                       onClick={repairFirewall}
                       disabled={fwState === 'busy'}
                       title={t('phone.firewall_repair_tooltip')}
@@ -304,7 +305,7 @@ const PhoneControlButton: React.FC<PhoneControlButtonProps> = ({ showToast }) =>
                          fwState === 'fail' ? t('phone.firewall_repair_failed') :
                          t('phone.firewall_repair_button')}
                       </span>
-                    </button>
+                    </button>}
                     {fwMsg && fwState !== 'idle' && (
                       <div style={{
                         fontSize: 10, lineHeight: 1.4,

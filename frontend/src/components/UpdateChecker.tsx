@@ -2,6 +2,7 @@ import React, { useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import pkg from '../../package.json';
 import { useT } from '../i18n';
+import { IS_MAC } from '../utils/platform';
 
 // Update flow.
 //
@@ -16,8 +17,10 @@ import { useT } from '../i18n';
 // no latest.yml) the dialog falls back to opening the release page.
 
 const CURRENT = (pkg as { version: string }).version;
-const REPO = 'keezxc1223/locwarp';
+// The Mac build is published by its own repository.
+const REPO = IS_MAC ? 'MbaoWang/locwarp-mac' : 'keezxc1223/locwarp';
 const API_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
+export const RELEASES_PAGE = `https://github.com/${REPO}/releases`;
 const RELEASES_URL = `https://github.com/${REPO}/releases/latest`;
 // Mirror of the installers for people who cannot reach GitHub reliably.
 const DRIVE_URL = 'https://drive.google.com/drive/folders/1bqVnNnSbwrVaf2GT6fEhW6R0ZlhE-fc3';
@@ -204,19 +207,19 @@ export const UpdateDialog: React.FC = () => {
             </svg>
             {t('update.link_github')}
           </button>
-          <button type="button" onClick={openDrive}>
+          {!IS_MAC && <button type="button" onClick={openDrive}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden>
               <path d="M8.5 3h7l6.5 11.5-3.5 6h-13l-3.5-6z" /><path d="M8.5 3L15 14.5H2" /><path d="M15.5 3L9 14.5l3.5 6" />
             </svg>
             {t('update.link_drive')}
-          </button>
+          </button>}
         </div>
 
         <div className="lib-form-actions">
           <button type="button" className="lib-btn" onClick={close}>
             {busy ? t('update.hide') : t('update.later')}
           </button>
-          {s.phase === 'idle' && (
+          {s.phase === 'idle' && !IS_MAC && (
             <button type="button" className="lib-btn primary" onClick={() => { void beginDownload(); }}>
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                 <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />

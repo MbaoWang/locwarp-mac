@@ -225,6 +225,9 @@ const tryWindowsLocation = () => {
 }
 
 ipcMain.handle('get-render-mode', () => {
+  // The software-rendering switch only exists for Windows GPU crashes;
+  // without an answer the Settings page leaves the row out.
+  if (process.platform !== 'win32') return null
   // Surface the current saved mode + whether the OS is the one we
   // originally bypassed (Win 10), so the Settings panel can decide
   // whether to highlight this toggle as relevant.
@@ -253,6 +256,12 @@ ipcMain.handle('relaunch-app', () => {
 })
 
 ipcMain.handle('locate-pc', async () => {
+  if (process.platform !== 'win32') {
+    // Location Services on macOS would need native CoreLocation code, which
+    // LocWarp does not have, so IP geolocation is all there is.
+    const ip = await ipFallback()
+    return ip || { ok: false, code: 'ALL_FAILED', message: 'IP geolocation: all 3 services unreachable' }
+  }
   const win = await tryWindowsLocation()
   if (win.ok) return { ...win, via: 'windows' }
   if (win.code === 'DENIED') return win
@@ -273,7 +282,11 @@ ipcMain.handle('locate-pc', async () => {
 
 // Strip the default "File Edit View Window Help" menubar — LocWarp has its
 // own in-window controls and the native menu only adds noise on Windows.
-Menu.setApplicationMenu(null)
+// macOS always shows a menu bar, and Cmd+Q / C / V / A / Z only work through
+// its items, so there it gets the standard ones.
+Menu.setApplicationMenu(process.platform === 'darwin'
+  ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+  : null)
 
 let mainWindow
 let backendProc = null
@@ -283,7 +296,8 @@ function resolveBackendExe() {
   // (e.g.  .../resources/backend/locwarp-backend.exe).  In dev, we don't spawn;
   // the developer runs `python main.py` manually.
   if (app.isPackaged) {
-    return path.join(process.resourcesPath, 'backend', 'locwarp-backend.exe')
+    const name = process.platform === 'win32' ? 'locwarp-backend.exe' : 'locwarp-backend'
+    return path.join(process.resourcesPath, 'backend', name)
   }
   return null
 }
@@ -295,6 +309,19 @@ function resolveBackendExe() {
 // offer to open the folder so the user can see for themselves it is gone.
 function showBackendMissingDialog(exe, detail) {
   const zh = (app.getLocale() || '').toLowerCase().startsWith('zh')
+  if (process.platform === 'darwin') {
+    dialog.showMessageBoxSync({
+      type: 'error',
+      message: zh ? 'LocWarp 無法啟動背景服務' : 'LocWarp cannot start its background service',
+      detail: (zh
+        ? '請刪除 LocWarp,重新從 DMG 拖進「應用程式」資料夾,並依安裝說明在終端機執行一次:\n\n'
+        : 'Delete LocWarp, drag it from the DMG into Applications again, then run this once in Terminal:\n\n') +
+        'xattr -dr com.apple.quarantine /Applications/LocWarp.app' +
+        `\n\n${exe}` + (detail ? `\n${detail}` : ''),
+    })
+    app.quit()
+    return
+  }
   const msg = zh
     ? {
         title: 'LocWarp 無法啟動',
@@ -374,9 +401,10 @@ function startBackend() {
   })
   backendProc.stdout.on('data', (d) => process.stdout.write(`[backend] ${d}`))
   backendProc.stderr.on('data', (d) => process.stderr.write(`[backend] ${d}`))
-  backendProc.on('exit', (code) => {
+  const proc = backendProc
+  proc.on('exit', (code) => {
     console.log('[electron] backend exited with code', code)
-    backendProc = null
+    if (backendProc === proc) backendProc = null
   })
 }
 
@@ -501,7 +529,9 @@ function sendUpdateStatus(payload) {
   }
 }
 function getUpdater() {
-  if (!app.isPackaged) return null
+  // macOS only lets a properly signed app replace itself, and this build is
+  // not; the dialog points to the download page instead.
+  if (!app.isPackaged || process.platform === 'darwin') return null
   if (updaterInstance) return updaterInstance
   try {
     const { autoUpdater } = require('electron-updater')
@@ -584,9 +614,11 @@ ipcMain.handle('update-install', () => {
 })
 
 app.whenReady().then(createWindow)
+// Quits on macOS too: the backend stops with the window, so an app left in
+// the Dock would have nothing running behind it.
 app.on('window-all-closed', () => {
   stopBackend()
-  if (process.platform !== 'darwin') app.quit()
+  app.quit()
 })
 app.on('before-quit', stopBackend)
 app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow() })

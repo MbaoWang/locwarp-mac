@@ -1,0 +1,229 @@
+"""Exercise core/no_root_tunnel.py against simulated phones.
+
+No iPhone and no root needed. Each simulated phone is a separate process
+that answers the CDTunnel handshake and runs its own TCP/IP stack with an
+echo server on it, so real IPv6/TCP crosses the tunnel:
+
+    python backend/tests/check_no_root_tunnel.py
+"""
+
+import asyncio
+import json
+import os
+import struct
+import sys
+from pathlib import Path
+
+os.environ["LOCWARP_NO_ROOT_TUNNEL"] = "0" if sys.argv[1:2] == ["phone"] else "1"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from core import no_root_tunnel as nrt  # noqa: E402
+from pymobiledevice3.remote.tunnel_service import RemotePairingTcpTunnel, StartTcpTunnel  # noqa: E402
+
+MAGIC = b"CDTunnel"
+ECHO_PORT = 5000
+
+
+async def phone_main(name: str, prefix: str) -> None:
+    """Runs in the phone's process: the device end of its tunnels."""
+    from pmd_pytcp.socket import AF_INET6, SOCK_STREAM, socket as stack_socket
+    from pymobiledevice3.remote.userspace_tunnel import UserspaceTun
+
+    async def echo(sock) -> None:
+        await sock.send(name.encode() + b"\n")
+        while data := await sock.recv(65536):
+            await sock.send(data)
+        sock.close()
+
+    async def accept_loop(listener, tasks) -> None:
+        while True:
+            sock, _ = await listener.accept()
+            tasks.append(asyncio.create_task(echo(sock)))
+
+    async def tunnel(reader, writer) -> None:
+        header = await reader.readexactly(10)
+        await reader.readexactly(struct.unpack(">H", header[8:])[0])
+        tun = UserspaceTun()
+        tun.addr, tun.mtu = f"{prefix}::1", 1500
+        await tun.up()
+        tun.set_peer(f"{prefix}::2")
+        listener = stack_socket(AF_INET6, SOCK_STREAM)
+        listener.bind((tun.addr, ECHO_PORT))
+        listener.listen()
+        body = json.dumps({
+            "clientParameters": {"address": f"{prefix}::2", "mtu": 1500},
+            "serverAddress": tun.addr, "serverRSDPort": ECHO_PORT,
+        }).encode()
+        writer.write(MAGIC + struct.pack(">H", len(body)) + body)
+
+        async def outbound() -> None:
+            while True:
+                for packet in await tun.async_read_batch():
+                    if packet and packet[0] >> 4 == 6:
+                        writer.write(packet)
+                await writer.drain()
+
+        tasks = [asyncio.create_task(outbound())]
+        tasks.append(asyncio.create_task(accept_loop(listener, tasks)))
+        try:
+            while True:
+                head = await reader.readexactly(40)
+                tun.write(head + await reader.readexactly(struct.unpack(">H", head[4:6])[0]))
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await tun.close()
+            writer.close()
+
+    # One tunnel at a time: the plain UserspaceTun owns its process's stack.
+    busy = asyncio.Lock()
+
+    async def serve(reader, writer) -> None:
+        async with busy:
+            await tunnel(reader, writer)
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    print(server.sockets[0].getsockname()[1], flush=True)
+    await asyncio.Event().wait()
+
+
+class Phone:
+    """Host-side handle of one simulated phone."""
+
+    def __init__(self, name: str, prefix: str) -> None:
+        self.name, self.prefix = name, prefix
+
+    async def start(self) -> None:
+        env = {**os.environ, "LOCWARP_NO_ROOT_TUNNEL": "0"}
+        self.proc = await asyncio.create_subprocess_exec(
+            sys.executable, __file__, "phone", self.name, self.prefix,
+            stdout=asyncio.subprocess.PIPE, env=env,
+        )
+        self.port = int(await self.proc.stdout.readline())
+
+    def pull_cable(self) -> None:
+        self.proc.kill()
+
+
+class Service(StartTcpTunnel):
+    """Host side: pymobiledevice3's own TCP tunnel over a socket to a Phone."""
+
+    def __init__(self, phone: Phone) -> None:
+        self.phone = phone
+
+    @property
+    def remote_identifier(self) -> str:
+        return self.phone.name
+
+    def start_tcp_tunnel(self):
+        return nrt.asynccontextmanager(self._start)()
+
+    async def _start(self):
+        reader, writer = await asyncio.open_connection("127.0.0.1", self.phone.port)
+        async with self._established(RemotePairingTcpTunnel(reader, writer), {}) as result:
+            yield result
+
+    async def close(self) -> None:
+        pass
+
+
+async def dial(tunnel):
+    # The same dialer every service connection of the RSD client uses.
+    rsd = nrt.make_rsd(tunnel.address, tunnel.port)
+    assert rsd.is_in_process_tunnel
+    return await rsd.open_connection(tunnel.address, tunnel.port)
+
+
+async def check_echo(tunnel, phone: Phone, size: int = 2_000_000) -> None:
+    reader, writer = await dial(tunnel)
+    assert (await reader.readline()).decode().strip() == phone.name, "reached the wrong phone"
+    blob = os.urandom(size)
+
+    async def send():
+        writer.write(blob)
+        await writer.drain()
+
+    _, back = await asyncio.gather(send(), reader.readexactly(size))
+    assert back == blob
+    writer.close()
+
+
+async def main() -> None:
+    phones = [Phone(f"phone{i}", f"fd00:{i}:aa") for i in range(1, 6)]
+    await asyncio.gather(*(p.start() for p in phones))
+    try:
+        await checks(phones)
+    finally:
+        for p in phones:
+            if p.proc.returncode is None:
+                p.proc.kill()
+            await p.proc.wait()
+
+
+async def checks(phones: list[Phone]) -> None:
+    async with asyncio.timeout(90):
+        # Five at once (MAX_DEVICES).
+        ctxs = [nrt.open_tunnel(Service(p)) for p in phones]
+        tunnels = [await c.__aenter__() for c in ctxs]
+        await asyncio.gather(*(check_echo(t, p) for t, p in zip(tunnels, phones)))
+        print("ok   5 tunnels at once, each reaching its own phone")
+
+        # Closing one leaves a connection on another alone.
+        reader, writer = await dial(tunnels[1])
+        await reader.readline()
+        await ctxs[0].__aexit__(None, None, None)
+        writer.write(b"still here\n")
+        assert await reader.readline() == b"still here\n"
+        writer.close()
+        print("ok   closing one tunnel does not disturb the others")
+
+        # Pulled cable: a read that is waiting must end, not hang.
+        reader, writer = await dial(tunnels[1])
+        await reader.readline()
+        waiting = asyncio.create_task(reader.read(1))
+        await asyncio.sleep(0.1)
+        phones[1].pull_cable()
+        try:
+            assert await asyncio.wait_for(waiting, 3) == b""
+        except ConnectionError:
+            pass
+        await ctxs[1].__aexit__(None, None, None)
+        await check_echo(tunnels[2], phones[2])
+        print("ok   a pulled cable ends waiting reads; other phones keep working")
+
+        # Reconnect repeatedly.
+        for _ in range(20):
+            async with nrt.open_tunnel(Service(phones[0])) as t:
+                await check_echo(t, phones[0], 50_000)
+        print("ok   20 reconnects")
+
+        # Same /64 twice is refused rather than misrouted, and leaves no trace.
+        twin = Phone("twin", phones[0].prefix)
+        await twin.start()
+        phones.append(twin)
+        async with nrt.open_tunnel(Service(phones[0])) as t:
+            try:
+                async with nrt.open_tunnel(Service(twin)):
+                    raise AssertionError("duplicate network accepted")
+            except ConnectionError:
+                pass
+            await check_echo(t, phones[0])
+        print("ok   duplicate tunnel network refused")
+
+        # Closing everything, then opening again.
+        for c in ctxs[2:]:
+            await c.__aexit__(None, None, None)
+        assert not nrt._planes and not nrt.stack.interfaces.values()
+        async with nrt.open_tunnel(Service(phones[3])) as t:
+            await check_echo(t, phones[3])
+        print("ok   reopened after all tunnels were closed")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["phone"]:
+        asyncio.run(phone_main(*sys.argv[2:4]))
+    else:
+        asyncio.run(main())

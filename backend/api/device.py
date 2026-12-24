@@ -144,7 +144,7 @@ async def wifi_repair():
         CoreDeviceTunnelProxy,
         create_core_device_tunnel_service_using_rsd,
     )
-    from pymobiledevice3.remote.remote_service_discovery import RemoteServiceDiscoveryService
+    from core.no_root_tunnel import make_rsd, open_tunnel
 
     try:
         raw_devices = await mux_list_devices()
@@ -217,11 +217,11 @@ async def wifi_repair():
         try:
             # 1. Open a CoreDeviceTunnelProxy tunnel over USB.
             proxy = await CoreDeviceTunnelProxy.create(lockdown)
-            tunnel_ctx = proxy.start_tcp_tunnel()
+            tunnel_ctx = open_tunnel(proxy)
             tunnel_result = await tunnel_ctx.__aenter__()
 
             # 2. Construct an RSD on the tunnel.
-            rsd = RemoteServiceDiscoveryService((tunnel_result.address, tunnel_result.port))
+            rsd = make_rsd(tunnel_result.address, tunnel_result.port)
             await rsd.connect()
 
             # 3. This is the step that actually triggers the Trust dialog
@@ -273,7 +273,7 @@ async def wifi_repair():
                     pass
             try:
                 if proxy is not None:
-                    proxy.close()
+                    await proxy.close()
             except Exception:
                 pass
 

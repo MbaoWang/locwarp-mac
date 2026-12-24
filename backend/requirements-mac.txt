@@ -1,0 +1,6 @@
+-r requirements.txt
+pyinstaller
+# core/no_root_tunnel.py builds on internals of these two. After raising a
+# version, run tests/check_no_root_tunnel.py.
+pymobiledevice3==11.83.0
+pmd-pytcp==0.3.9

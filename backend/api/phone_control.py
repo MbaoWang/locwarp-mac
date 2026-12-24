@@ -20,9 +20,13 @@ entry is now the only pairing path.
 
 from __future__ import annotations
 
+import functools
 import logging
+import re
 import secrets
 import socket
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -240,11 +244,30 @@ _VIRTUAL_NIC_PATTERNS = (
 )
 
 
+@functools.lru_cache(maxsize=1)
+def _mac_hardware_ports() -> dict[str, str]:
+    """macOS interface name -> what it is ("en0" -> "Wi-Fi"). Which en* is
+    the WiFi differs per Mac. Empty when it cannot be read."""
+    try:
+        out = subprocess.run(
+            ["networksetup", "-listallhardwareports"],
+            capture_output=True, text=True, timeout=4.0,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return {dev: port for port, dev in
+            re.findall(r"Hardware Port: (.+)\nDevice: (\S+)", out)}
+
+
 def _classify_iface(name: str, ip: str) -> str:
     """Return a short label: 'wifi', 'ethernet', 'virtual', or 'other'.
     Used by the desktop UI to colour-code the NIC dropdown so users
     know which IP their phone can actually reach."""
     n = (name or "").lower()
+    if sys.platform == "darwin":
+        if n.startswith(("utun", "ipsec", "ppp", "vmnet")):
+            return "virtual"
+        n = _mac_hardware_ports().get(name, n).lower()
     if any(p in n for p in _VIRTUAL_NIC_PATTERNS):
         return "virtual"
     # APIPA / link-local — host couldn't get DHCP, phone won't be on it.

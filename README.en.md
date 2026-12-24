@@ -72,7 +72,7 @@
 
 ## Download
 
-Only a Windows 10 / 11 (64-bit) installer is provided. It contains everything it needs; there is no Python or Node to install.
+The Windows 10 / 11 (64-bit) installer is below; for a Mac see [Mac](#mac). It contains everything it needs; there is no Python or Node to install.
 
 | Source | Link | Notes |
 | --- | --- | --- |
@@ -81,6 +81,27 @@ Only a Windows 10 / 11 (64-bit) installer is provided. It contains everything it
 
 > [!NOTE]
 > The installer is not code-signed. Windows may show a SmartScreen warning, and antivirus software may flag the backend program. If that happens, add the install folder to the exclusion list and install again.
+
+### Mac
+
+Ported in [MbaoWang/locwarp-mac](https://github.com/MbaoWang/locwarp-mac) and built by GitHub Actions. It needs no administrator rights and no iTunes.
+
+1. On [Actions](https://github.com/MbaoWang/locwarp-mac/actions/workflows/build-mac.yml), open the latest successful run and download from Artifacts at the bottom (requires a GitHub login): `LocWarp-mac-apple-silicon` for M-series Macs, `LocWarp-mac-intel` for Intel.
+2. Unzip, open the DMG and drag LocWarp into Applications.
+3. The app has no Apple developer signature, so macOS blocks the first launch. Run this once in Terminal (again after each new version):
+
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/LocWarp.app
+   ```
+
+   Without Terminal: open the app once so it gets blocked, then press Open Anyway at the bottom of System Settings → Privacy & Security.
+4. When macOS asks whether LocWarp may find devices on your local network, allow it. Wi-Fi connections need it.
+
+The remaining steps (trust, Developer Mode, mounting the DDI) are the same as on Windows. The easiest way to mount the DDI on a Mac is to install Xcode and open it once with the iPhone plugged in.
+
+Differences from Windows: Locate PC only has IP geolocation (city level), and there is no in-app update.
+
+You can also build it on your own Mac with `./build-mac.sh` (Python 3.13 and Node.js 20+). An app you built yourself is not blocked.
 
 ---
 

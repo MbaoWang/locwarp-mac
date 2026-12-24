@@ -1,4 +1,5 @@
 import { MAX_DEVICES } from '../deviceSlots'
+import { IS_MAC } from '../utils/platform'
 
 const API = 'http://127.0.0.1:8777'
 
@@ -71,6 +72,13 @@ const ERROR_I18N: Record<string, { zh: string; en: string }> = {
   pipi_unavailable: { zh: 'Pipi Mushroom 暫時無法連線, 或網站格式已變更', en: 'Pipi Mushroom is unreachable, or the site format changed' },
   pipi_zoom_too_low: { zh: '請放大地圖後再載入蘑菇地圖', en: 'Zoom in to load the mushroom map' },
   pipi_bad_bounds: { zh: '地圖範圍不正確', en: 'Invalid map bounds' },
+}
+
+if (IS_MAC) {
+  Object.assign(ERROR_I18N, {
+    usbmux_unavailable: { zh: '無法列出 USB 裝置,請重新插拔 USB 線,或重新啟動 Mac 後再試', en: 'Cannot list USB devices, replug the cable or restart the Mac and try again' },
+    remote_pair_failed: { zh: 'RemotePairing 記錄重建失敗, 請解鎖 iPhone、重新插拔 USB 後再試', en: 'RemotePairing record rebuild failed, unlock the iPhone, replug USB and try again' },
+  })
 }
 
 function currentLang(): 'zh' | 'en' {

@@ -25,7 +25,8 @@ declare global {
   interface Window {
     electronAPI?: {
       locatePc(): Promise<LocatePcResult>
-      getRenderMode(): Promise<RenderModeInfo>
+      /** null where the switch does not apply (macOS) */
+      getRenderMode(): Promise<RenderModeInfo | null>
       setRenderMode(mode: RenderMode): Promise<{ ok: boolean }>
       relaunchApp(): Promise<void>
       openPipiExtensionFolder?(): Promise<{ ok: boolean; path: string }>
