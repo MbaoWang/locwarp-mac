@@ -1,0 +1,25 @@
+# Temporary: looks for the cause of a stalled bulk transfer on macOS.
+name: Tunnel stress (temporary)
+on:
+  push:
+    paths: [.github/diag/**, .github/workflows/diag.yml]
+permissions: { contents: read }
+jobs:
+  stress:
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-15-intel, macos-26] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install -q -r backend/requirements-mac.txt
+      - run: |
+          sysctl hw.ncpu net.local.dgram kern.ipc.maxsockbuf
+          for i in 1 2 3; do
+            python .github/diag/stress.py uvloop 8 2000000 5 || break
+          done
+      - if: always()
+        run: python .github/diag/stress.py asyncio 12 2000000 5
